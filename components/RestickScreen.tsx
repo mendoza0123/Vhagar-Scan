@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { GridStyle, RestickBatch, RestickBatchRow, RestickSize } from "@/lib/restick";
+import type { GridStyle, PrintRow, RestickBatch, RestickBatchRow, RestickSize } from "@/lib/restick";
 
 // QR re-stick: pick a product → count the pieces per size → Save (stock
 // becomes the count, old codes retire, one fresh code per piece) → Print.
@@ -63,7 +63,7 @@ const newId = () =>
         (Number(ch) ^ (Math.random() * 16) >> (Number(ch) / 4)).toString(16));
 
 // − [ n ] +  — tap + once per piece while counting, or type the number.
-// "" means "not counted" (the size is left alone).
+// "" means "not counted": the size keeps its IMS number (still re-stuck).
 type Update = (prev: string) => string;
 function Stepper({ value, onChange, label }: { value: string; onChange: (f: Update) => void; label: string }) {
   const n = value === "" ? null : Number(value);
@@ -102,12 +102,14 @@ export default function RestickScreen({
   printInNewTab,
   pin,
   staff,
+  who,
 }: {
   source: "ims" | "pos";
   printBase: string;          // print sheet URL; the batch id is appended
   printInNewTab?: boolean;
   pin?: string | null;        // POS only: the booth PIN the server checks
   staff?: string[];           // POS only: who is counting
+  who?: string | null;        // IMS only: the logged-in name, for the print log
 }) {
   const [q, setQ] = useState("");
   const [designs, setDesigns] = useState<Design[]>([]);
@@ -133,6 +135,8 @@ export default function RestickScreen({
   const [editRemark, setEditRemark] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [rowMsg, setRowMsg] = useState<RowMsg | null>(null);
+  const [prints, setPrints] = useState<PrintRow[]>([]);
+  const [allPrints, setAllPrints] = useState(false);
 
   const BY_KEY = "vhagar.restick.by";
   useEffect(() => { try { setBy(localStorage.getItem(BY_KEY) || ""); } catch { /* blocked */ } }, []);
@@ -144,6 +148,7 @@ export default function RestickScreen({
         if (d?.error) { setError(d.message); return; }
         setRecent(d.batches || []);
         setProg(d.progress || null);
+        setPrints(d.prints || []);
       })
       .catch(() => { /* offline: keep what we have */ });
   }, []);
@@ -206,12 +211,17 @@ export default function RestickScreen({
   const closeStyle = () => { setStyle(null); setCounts({}); setSaved(null); setError(null); };
   const refreshAll = () => { loadRecent(); loadGrid(); if (style) loadStyle(style.style_code, true); };
 
-  const ticked = useMemo(
-    () => (style?.sizes || []).filter((s) => (counts[s.sku] ?? "").trim() !== ""),
+  // A re-stick covers the WHOLE product: every size with stock (or codes) is
+  // saved and gets fresh stickers. A size left at — keeps its IMS number, so
+  // the coordinator only changes the sizes whose count differs.
+  const lines = useMemo(
+    () => (style?.sizes || [])
+      .map((s) => { const v = (counts[s.sku] ?? "").trim(); return { s, typed: v !== "", n: v === "" ? s.qty : Number(v) }; })
+      .filter((l) => l.typed || l.s.qty > 0 || l.s.codes > 0),
     [style, counts]
   );
-  const pieces = ticked.reduce((n, s) => n + (Number(counts[s.sku]) || 0), 0);
-  const badCount = ticked.some((s) => !/^\d{1,3}$/.test(counts[s.sku].trim()));
+  const pieces = lines.reduce((a, l) => a + l.n, 0);
+  const badCount = lines.some((l) => !Number.isInteger(l.n) || l.n < 0 || l.n > 999);
 
   // POS writes need the PIN and a name; the IMS knows who is logged in
   const posReady = () => {
@@ -222,17 +232,18 @@ export default function RestickScreen({
   };
 
   async function save() {
-    if (!style || ticked.length === 0 || badCount || !posReady()) return;
-    const diffs = ticked
-      .map((s) => ({ s, n: Number(counts[s.sku]) }))
+    if (!style || lines.length === 0 || badCount || saved || !posReady()) return;
+    const diffs = lines
       .filter(({ s, n }) => n !== s.qty)
       .map(({ s, n }) => `${s.size}: ${s.qty} → ${n} (${n > s.qty ? "+" : ""}${n - s.qty})`);
-    const boxCuts = ticked
-      .map((s) => ({ s, over: s.boxes.reduce((a, b) => a + b.qty, 0) - Number(counts[s.sku]) }))
+    const boxCuts = lines
+      .map(({ s, n }) => ({ s, over: s.boxes.reduce((a, b) => a + b.qty, 0) - n }))
       .filter(({ over }) => over > 0)
       .map(({ s, over }) => `${s.size}: ${over} taken off the box list`);
-    if (diffs.length && !confirm(
-      `Set IMS stock to your count?\n\n${diffs.join("\n")}` +
+    if (!confirm(
+      (diffs.length ? `Set IMS stock to your count?\n\n${diffs.join("\n")}\n\n` : "Every size is the same as IMS.\n\n") +
+      `New stickers for all ${pieces} piece${pieces === 1 ? "" : "s"} of ${style.name}: ` +
+      lines.map(({ s, n }) => `${s.size} ${n}`).join(" · ") +
       (boxCuts.length ? `\n\nBoxes list more than you counted:\n${boxCuts.join("\n")}` : "")
     )) return;
 
@@ -244,7 +255,7 @@ export default function RestickScreen({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           id: batchId, style: style.style_code, rack, remark,
-          lines: ticked.map((s) => ({ sku: s.sku, counted: Number(counts[s.sku]), seen: s.qty })),
+          lines: lines.map(({ s, n }) => ({ sku: s.sku, counted: n, seen: s.qty })),
           pin, by,
         }),
       });
@@ -376,11 +387,37 @@ export default function RestickScreen({
     }
   }
 
+  // &by= names the printer in the print log (the POS sheet can't see an IMS login)
+  const printer = by || who || "";
   const printLink = (id: string, label: string, cls: string, codes?: string[]) => (
-    <a href={printBase + id + (codes?.length ? `&codes=${encodeURIComponent(codes.join(","))}` : "")}
+    <a href={printBase + id + (codes?.length ? `&codes=${encodeURIComponent(codes.join(","))}` : "") +
+             (printer ? `&by=${encodeURIComponent(printer)}` : "")}
        target={printInNewTab ? "_blank" : undefined} rel="noreferrer" className={cls}>
       {label}
     </a>
+  );
+
+  const shownPrints = allPrints ? prints : prints.slice(0, 5);
+  const printsBlock = prints.length > 0 && (
+    <div className="max-w-2xl">
+      <h3 className={`mb-2 text-xs font-semibold uppercase ${C.muted}`}>Sticker print log</h3>
+      <ul className={`${C.card} ${C.divide}`}>
+        {shownPrints.map((p) => (
+          <li key={p.id} className="flex items-start gap-3 px-4 py-2.5 text-sm">
+            <span className="min-w-0 flex-1">
+              <span className="block truncate font-semibold">{p.what}</span>
+              <span className={`block text-xs ${C.muted}`}>{p.at} · {p.printed_by || "—"}{p.restick_id ? " · re-stick" : ""}</span>
+            </span>
+            <span className="shrink-0 font-bold tabular-nums">{p.labels} <span className={`text-xs font-normal ${C.muted}`}>stickers</span></span>
+          </li>
+        ))}
+      </ul>
+      {prints.length > 5 && (
+        <button onClick={() => setAllPrints((v) => !v)} className={`mt-2 text-sm font-semibold ${C.muted}`}>
+          {allPrints ? "Show fewer" : `Show all ${prints.length}`}
+        </button>
+      )}
+    </div>
   );
 
   const shownRecent = allRecent ? recent : recent.slice(0, 5);
@@ -404,8 +441,13 @@ export default function RestickScreen({
                   </span>
                   <span className={`block text-xs ${C.muted}`}>{b.sizes}{b.remark ? ` · “${b.remark}”` : ""}</span>
                   {voided && <span className={`block text-xs font-semibold ${C.down}`}>Voided {b.voided_at}{b.voided_by ? ` by ${b.voided_by}` : ""}</span>}
+                  {!voided && (
+                    b.live === 0 ? <span className={`block text-xs ${C.muted}`}>Nothing left to print — sold or re-stuck again</span>
+                    : b.printed_at ? <span className={`block text-xs font-semibold ${C.up}`}>Printed {b.prints > 1 ? `${b.prints}× · last ` : ""}{b.printed_at}</span>
+                    : <span className="block text-xs font-semibold text-amber-700">Not printed yet</span>
+                  )}
                 </span>
-                {!voided && b.pcs > 0 && printLink(b.id, b.printed_at ? "Reprint" : "Print", `${b.printed_at ? C.ghost : C.primary} shrink-0 px-3 py-2 text-sm`)}
+                {!voided && b.live > 0 && printLink(b.id, b.printed_at ? "Reprint" : "Print", `${b.printed_at ? C.ghost : C.primary} shrink-0 px-3 py-2 text-sm`)}
               </div>
 
               <div className="flex flex-wrap gap-2">
@@ -536,6 +578,7 @@ export default function RestickScreen({
       {error && <p className={C.err}>{error}</p>}
 
       {!style && q.trim().length < 2 && recentBlock}
+      {!style && q.trim().length < 2 && printsBlock}
 
       {!style && q.trim().length < 2 && families.length > 0 && (
         <div className={C.card}>
@@ -625,7 +668,7 @@ export default function RestickScreen({
 
           <p className={`text-xs ${C.muted}`}>
             Count every piece of a size — boxes and display included. Tap + once per piece, or type the number.
-            Sizes left at — are not touched.
+            A size left at — keeps its IMS number. Every piece of the product gets a new sticker.
           </p>
 
           <ul className={C.divide}>
@@ -640,6 +683,7 @@ export default function RestickScreen({
                       <span className={C.muted}>IMS</span>
                       <b className="text-base">{s.qty}</b>
                       <DiffBadge was={s.qty} now={v === "" ? null : Number(v)} />
+                      {v === "" && (s.qty > 0 || s.codes > 0) && <span className={`text-xs ${C.muted}`}>stays {s.qty}</span>}
                     </p>
                     {s.last_at && <p className={`text-xs ${C.up}`}>✓ re-stuck {s.last_at}</p>}
                     {boxed > 0 && <p className={`truncate text-xs ${C.muted}`}>{s.boxes.map((b) => `${b.box} ${b.qty}`).join(" · ")}</p>}
@@ -668,8 +712,9 @@ export default function RestickScreen({
             <input value={remark} onChange={(e) => setRemark(e.target.value)} maxLength={200} className={C.input} />
           </div>
 
-          <button onClick={save} disabled={saving || loading || ticked.length === 0 || badCount} className={`${C.primary} w-full`}>
-            {saving ? "Saving…" : ticked.length === 0 ? "Count a size to start" : `Save ${pieces} piece${pieces === 1 ? "" : "s"} & make labels`}
+          <button onClick={save} disabled={saving || loading || lines.length === 0 || badCount || !!saved} className={`${C.primary} w-full`}>
+            {saving ? "Saving…" : saved ? "Saved — print the labels below" : lines.length === 0 ? "No stock — count a size to start"
+              : `Save all ${pieces} piece${pieces === 1 ? "" : "s"} & make labels`}
           </button>
 
           {saved && (

@@ -256,7 +256,7 @@ export default function LabelsPage() {
   }, [effStyle]);
 
   // sizes available for that style (for the size-filter chips)
-  const SIZE_ORDER = ["XS", "S", "M", "L", "XL", "2XL", "3XL", "4XL"];
+  const SIZE_ORDER = ["XS", "S", "M", "L", "XL", "XXL", "2XL", "3XL", "4XL", "5XL"];
   const styleSizes = useMemo(() => {
     if (!effStyle) return [];
     const set = new Set(rows.filter((r) => r.style_code === effStyle).map((r) => r.size));
@@ -412,7 +412,26 @@ export default function LabelsPage() {
     )
       return;
     window.print();
-    if (batch) fetch(`/api/restick/${batch.id}`, { method: "POST" }).catch(() => {});
+    // the sticker print log (Admin → QR Re-stick, IMS → QR Labels): what, how many, who
+    const styles = Array.from(new Map(stickers.map((s) => [s.row.style_code, s.row.name])));
+    const sizes = new Map<string, number>();
+    for (const s of stickers) sizes.set(s.row.size, (sizes.get(s.row.size) || 0) + 1);
+    const rank = (z: string) => { const i = SIZE_ORDER.indexOf(z.toUpperCase()); return i < 0 ? 99 : i; };
+    const sizeList = Array.from(sizes).sort((a, b) => rank(a[0]) - rank(b[0])).map(([k, v]) => `${k} ${v}`).join(" · ");
+    const what = (sampleN > 0 ? "Sample · " : "") + (styles.length === 1
+      ? `${styles[0][1]} · ${styles[0][0]} · ${sizeList}`
+      : styles.slice(0, 2).map(([, n]) => n).join(", ") + (styles.length > 2 ? ` +${styles.length - 2} more` : ""));
+    let by: string | null = null;
+    try { by = new URLSearchParams(window.location.search).get("by") || localStorage.getItem("vhagar.restick.by"); } catch { /* blocked */ }
+    fetch("/api/label-prints", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      keepalive: true,
+      body: JSON.stringify({
+        restick_id: batch?.id ?? null, style_code: styles.length === 1 ? styles[0][0] : null,
+        what, labels: stickers.length, by,
+      }),
+    }).catch(() => {});
   };
 
   return (

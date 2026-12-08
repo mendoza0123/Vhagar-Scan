@@ -21,6 +21,11 @@ export type RestickBatchRow = {
   id: string; style_code: string; name: string; rack: number | null; remark: string | null;
   source: "ims" | "pos"; created_by: string | null; at: string; printed_at: string | null;
   pcs: number; sizes: string; voided_at: string | null; voided_by: string | null;
+  prints: number;                            // times its labels were printed (v25 log)
+  live: number;                              // its codes still in stock = stickers worth printing
+};
+export type PrintRow = {
+  id: number; at: string; what: string; labels: number; printed_by: string | null; restick_id: string | null;
 };
 export type RestickBatch = {
   id: string; style_code: string; name: string; rack: number | null; remark: string | null;
@@ -74,11 +79,12 @@ export async function styleSizes(style: string) {
 // recent batches from both apps (all products, or one)
 export async function recentBatches(style?: string) {
   const s = style ? style.trim().toUpperCase() : null;
-  return (await sql`
+  const rows = (await sql`
     SELECT r.id, r.style_code, p.name, r.rack, r.remark, r.source, r.created_by,
            to_char(r.created_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon, HH24:MI') AS at,
            to_char(r.printed_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon, HH24:MI') AS printed_at,
            to_char(r.voided_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon, HH24:MI') AS voided_at, r.voided_by,
+           (SELECT count(*) FROM ims_units u WHERE u.restick_id = r.id AND u.status = 'in_stock')::int AS live,
            COALESCE(SUM(l.counted), 0)::int AS pcs,
            COALESCE(string_agg(v.size || ' ' || l.counted, ' · '
              ORDER BY COALESCE(array_position(${SIZE_ORDER}::text[], upper(v.size)), 99)), '') AS sizes
@@ -89,7 +95,21 @@ export async function recentBatches(style?: string) {
     WHERE ${s}::text IS NULL OR r.style_code = ${s}
     GROUP BY r.id, p.name
     ORDER BY r.created_at DESC
-    LIMIT 40`) as RestickBatchRow[];
+    LIMIT 40`) as Omit<RestickBatchRow, "prints">[];
+  const n = new Map<string, number>();
+  if (rows.length) await noPrintLog(async () => {
+    const counts = (await sql`
+      SELECT restick_id::text AS id, count(*)::int AS n FROM ims_label_prints
+      WHERE restick_id = ANY(${rows.map((r) => r.id)}::uuid[]) GROUP BY 1`) as { id: string; n: number }[];
+    for (const c of counts) n.set(c.id, c.n);
+  });
+  return rows.map((r) => ({ ...r, prints: n.get(r.id) ?? 0 })) as RestickBatchRow[];
+}
+
+// The print log table (v25) may not exist yet: then nothing is counted or
+// listed, and the rest of the screen still works.
+async function noPrintLog(f: () => Promise<void>) {
+  try { await f(); } catch (err: any) { if (err?.code !== "42P01") throw err; }
 }
 
 // The home grid: every design worth re-sticking (has stock, or already re-stuck),
@@ -122,6 +142,46 @@ export async function getBatch(id: string) {
 
 export async function markPrinted(id: string) {
   await sql`UPDATE ims_restick SET printed_at = now() WHERE id = ${id}::uuid`;
+}
+
+// ---- sticker print log (v25): one row per print from the POS label sheet ----
+export async function recentPrints() {
+  let rows: PrintRow[] = [];
+  await noPrintLog(async () => {
+    rows = (await sql`
+      SELECT id::int, to_char(printed_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon, HH24:MI') AS at,
+             what, labels, printed_by, restick_id
+      FROM ims_label_prints ORDER BY printed_at DESC LIMIT 100`) as PrintRow[];
+  });
+  return rows;
+}
+
+export type PrintInput = { restick_id: string | null; style_code: string | null; what: string; labels: number; by: string | null };
+export function parsePrint(b: any): PrintInput | string {
+  const restick_id = b?.restick_id ? String(b.restick_id) : null;
+  if (restick_id && !UUID.test(restick_id)) return "Bad re-stick id.";
+  const labels = Math.trunc(Number(b?.labels));
+  if (!Number.isFinite(labels) || labels < 0 || labels > 20000) return "Bad label count.";
+  const what = String(b?.what ?? "").trim().slice(0, 200);
+  if (!what) return "Say what was printed.";
+  const style_code = String(b?.style_code ?? "").trim().toUpperCase().slice(0, 40) || null;
+  const by = String(b?.by ?? "").trim().slice(0, 60) || null;
+  return { restick_id, style_code, what, labels, by };
+}
+
+// logs the print and, for a re-stick batch, stamps it printed — one statement
+export async function logPrint(p: PrintInput) {
+  try {
+    await sql`
+      WITH lp AS (
+        INSERT INTO ims_label_prints (restick_id, style_code, what, labels, printed_by)
+        VALUES (${p.restick_id}::uuid, ${p.style_code}, ${p.what}, ${p.labels}, ${p.by})
+        RETURNING restick_id)
+      UPDATE ims_restick SET printed_at = now() WHERE id = (SELECT restick_id FROM lp)`;
+  } catch (err: any) {
+    if (err?.code !== "42P01") throw err;
+    if (p.restick_id) await markPrinted(p.restick_id); // no log table yet: still stamp the batch
+  }
 }
 
 export type SaveInput = {
