@@ -336,7 +336,7 @@ export default function RestickScreen({
   async function voidOne(b: RestickBatchRow) {
     if (!posReady()) return;
     if (!confirm(
-      `Void the re-stick of ${b.name} (${b.sizes})?\n\n` +
+      `Void the re-stick of ${b.name} ${b.style_code} (${b.sizes})?\n\n` +
       "Stock goes back to what IMS had before, its codes retire and the old codes it replaced come back. " +
       "It stays in this list, marked voided."
     )) return;
@@ -363,7 +363,7 @@ export default function RestickScreen({
   async function deleteOne(b: RestickBatchRow) {
     if (!posReady()) return;
     if (!confirm(
-      `Delete the re-stick of ${b.name} (${b.sizes})?\n\n` +
+      `Delete the re-stick of ${b.name} ${b.style_code} (${b.sizes})?\n\n` +
       (b.voided_at ? "It is already voided; this removes it from the list." :
         "It is undone first (stock and codes back as before), then removed from the list.") +
       " The stock history keeps a note of it."
@@ -434,7 +434,7 @@ export default function RestickScreen({
               <div className="flex items-start gap-3">
                 <span className={`min-w-0 flex-1 ${voided ? "opacity-60" : ""}`}>
                   <span className={`block truncate font-semibold ${voided ? "line-through" : ""}`}>
-                    {b.name} <span className={`font-normal ${C.muted}`}>· {b.pcs} pcs</span>
+                    {b.name} <span className={`font-normal ${C.muted}`}>· <span className="font-mono">{b.style_code}</span> · {b.pcs} pcs</span>
                   </span>
                   <span className={`block text-xs ${C.muted}`}>
                     {b.at} · {b.created_by || "—"} · {b.source.toUpperCase()}{b.rack ? ` · Rack ${b.rack}` : ""}
