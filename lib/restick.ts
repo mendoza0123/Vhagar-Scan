@@ -16,13 +16,16 @@ export type RestickSize = {
   codes: number;                             // in-stock unique codes now
   boxes: { box: string; qty: number }[];     // where the box index says the pieces are
   last_at: string | null;                    // last re-stick of this size (IST text)
+  locs: { loc: string; name: string; qty: number }[]; // stock per location (v23), MAIN first
 };
+export type StoreLoc = { code: string; name: string };
 export type RestickBatchRow = {
   id: string; style_code: string; name: string; rack: number | null; remark: string | null;
   source: "ims" | "pos"; created_by: string | null; at: string; printed_at: string | null;
   pcs: number; sizes: string; voided_at: string | null; voided_by: string | null;
   prints: number;                            // times its labels were printed (v25 log)
   live: number;                              // its codes still in stock = stickers worth printing
+  moved_no: string | null; moved_to: string | null; // its live move to a store (v24), if any
 };
 export type PrintRow = {
   id: number; at: string; what: string; labels: number; printed_by: string | null; restick_id: string | null;
@@ -70,7 +73,11 @@ export async function styleSizes(style: string) {
                       WHERE ci.variant_sku = v.variant_sku AND c.status IN ('Display','Rack','Packed')), '[]'::jsonb) AS boxes,
            (SELECT to_char(MAX(r.created_at) AT TIME ZONE 'Asia/Kolkata', 'DD Mon, HH24:MI')
               FROM ims_restick_lines l JOIN ims_restick r ON r.id = l.restick_id
-             WHERE l.variant_sku = v.variant_sku AND r.voided_at IS NULL) AS last_at
+             WHERE l.variant_sku = v.variant_sku AND r.voided_at IS NULL) AS last_at,
+           COALESCE((SELECT jsonb_agg(jsonb_build_object('loc', s.location, 'name', lo.name, 'qty', s.qty)
+                                      ORDER BY s.location <> 'MAIN', s.location)
+                       FROM stock_levels s JOIN locations lo ON lo.code = s.location
+                      WHERE s.variant_sku = v.variant_sku AND s.qty > 0), '[]'::jsonb) AS locs
     FROM variants v
     WHERE v.style_code = ${s}
     ORDER BY COALESCE(array_position(${SIZE_ORDER}::text[], upper(v.size)), 99), v.size`) as RestickSize[];
@@ -86,6 +93,10 @@ export async function recentBatches(style?: string) {
            to_char(r.printed_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon, HH24:MI') AS printed_at,
            to_char(r.voided_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon, HH24:MI') AS voided_at, r.voided_by,
            (SELECT count(*) FROM ims_units u WHERE u.restick_id = r.id AND u.status = 'in_stock')::int AS live,
+           (SELECT t.transfer_no FROM ims_transfers t WHERE t.restick_id = r.id AND t.voided_at IS NULL
+             ORDER BY t.created_at DESC LIMIT 1) AS moved_no,
+           (SELECT lo.name FROM ims_transfers t JOIN locations lo ON lo.code = t.to_loc
+             WHERE t.restick_id = r.id AND t.voided_at IS NULL ORDER BY t.created_at DESC LIMIT 1) AS moved_to,
            COALESCE(SUM(l.counted), 0)::int AS pcs,
            COALESCE(string_agg(v.size || ' ' || l.counted, ' · '
              ORDER BY COALESCE(array_position(${SIZE_ORDER}::text[], upper(v.size)), 99)), '') AS sizes
@@ -253,6 +264,28 @@ export async function deleteBatch(id: string, by: string | null) {
 
 export const isUuid = (s: string) => UUID.test(s);
 
+// the stores a re-stick can be moved to (v24)
+export async function listStores() {
+  return (await sql`SELECT code, name FROM locations WHERE kind = 'store' AND active ORDER BY code`) as StoreLoc[];
+}
+
+// "Move these 28 pieces to the store": the re-stick's counted pieces go from the
+// warehouse to the store, its own new stickers first. The move's id IS the
+// re-stick's id, so a second tap (or a 4G retry) can't move it twice.
+export async function moveBatch(id: string, to: string, by: string | null) {
+  const b = await getBatch(id);
+  if (!b) throw new Error("That re-stick no longer exists.");
+  if (b.voided_at) throw new Error("restick_locked: this re-stick was voided — nothing to move.");
+  const lines = b.lines.filter((l) => l.counted > 0).map((l) => ({ sku: l.sku, qty: l.counted }));
+  if (lines.length === 0) throw new Error("restick_locked: this re-stick counted no pieces.");
+  const [row] = await sql`
+    SELECT stock_transfer(${id}::uuid, 'MAIN', ${to}, ${JSON.stringify(lines)}::jsonb, ${id}::uuid,
+                          'Re-stick of ' || ${b.name}, ${by}) AS t`;
+  const t = row.t as { transfer_no: string; to_name: string; pcs: number; voided_at: string | null; replayed?: boolean };
+  if (t.replayed && t.voided_at) throw new Error("restick_locked: this re-stick was moved and the move undone — use Stock → Move stock.");
+  return t;
+}
+
 // Postgres error → { status, message } for the screen
 export function restickError(err: any): { status: number; error: string; message: string } {
   const msg = String(err?.message || "");
@@ -260,8 +293,10 @@ export function restickError(err: any): { status: number; error: string; message
     return { status: 503, error: "not_switched_on", message: "QR re-stick isn't switched on yet (the database update hasn't been run)." };
   if (/stock_moved/.test(msg))
     return { status: 409, error: "stock_moved", message: msg.replace(/^.*?stock_moved:\s*/, "Stock changed: ") };
-  if (/restick_locked/.test(msg))
-    return { status: 409, error: "locked", message: msg.replace(/^.*?restick_locked:\s*/, "") };
+  if (/restick_locked|transfer_locked|transfer_short/.test(msg))
+    return { status: 409, error: "locked", message: msg.replace(/^.*?(restick_locked|transfer_locked|transfer_short):\s*/, "") };
+  if (/Not enough .* at /.test(msg))
+    return { status: 409, error: "short", message: msg.replace(/^.*?ERROR:\s*/, "") };
   const clean = msg.replace(/^.*?ERROR:\s*/, "").replace(/^restick:\s*/, "").trim();
   return { status: 400, error: "restick_failed", message: clean || "Could not save the re-stick." };
 }

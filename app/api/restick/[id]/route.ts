@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { unstable_noStore as noStore } from "next/cache";
-import { getBatch, markPrinted, parseEdit, editBatch, voidBatch, deleteBatch, isUuid, restickError } from "@/lib/restick";
+import { getBatch, markPrinted, parseEdit, editBatch, voidBatch, deleteBatch, moveBatch, isUuid, restickError } from "@/lib/restick";
 
 export const dynamic = "force-dynamic";
 
@@ -30,9 +30,17 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
 
 // POST /api/restick/<id>                        → mark its labels printed (harmless, no PIN)
 // POST /api/restick/<id> {action:"void",pin,by} → undo it, keep the record
+// POST /api/restick/<id> {action:"move",to,pin,by} → move its pieces to a store
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   noStore();
   const b = await req.json().catch(() => ({}));
+  if (b?.action === "move") {
+    const g = gate(b, params.id);
+    if ("res" in g) return g.res;
+    const to = String(b?.to ?? "").trim().toUpperCase();
+    if (!to) return NextResponse.json({ error: "no_store", message: "Pick the store." }, { status: 400 });
+    try { return NextResponse.json(await moveBatch(params.id, to, g.by)); } catch (err) { return fail(err); }
+  }
   if (b?.action === "void") {
     const g = gate(b, params.id);
     if ("res" in g) return g.res;
