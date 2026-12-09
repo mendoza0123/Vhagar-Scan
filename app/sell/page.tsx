@@ -312,22 +312,23 @@ export default function SellPage() {
   );
 
   // ---- look up a scanned/typed SKU and add it ----
+  // false = nothing was added and the text is worth keeping (unknown code, no signal)
   const lookupAndAdd = useCallback(
-    async (rawSku: string) => {
+    async (rawSku: string): Promise<boolean> => {
       const sku = rawSku.trim().toUpperCase();
-      if (!sku) return;
+      if (!sku) return true;
       if (/CTN-?\d/i.test(sku)) {
         // bare carton id OR the IMS carton-URL QR — either way, not a garment
         feedback(false);
         showToast("That's a carton — open Find in Cartons", "warn");
-        return;
+        return true;
       }
       try {
         const res = await fetch(`/api/variants/${encodeURIComponent(sku)}`);
         if (res.status === 404) {
           feedback(false);
           showToast(`Unknown tag: ${sku}`, "warn");
-          return;
+          return false;
         }
         if (!res.ok) throw new Error("lookup failed");
         const v: Variant = await res.json();
@@ -335,7 +336,7 @@ export default function SellPage() {
         if (v.unit_code && cartRef.current.some((l) => l.units?.includes(v.unit_code!))) {
           feedback(false);
           showToast("Already scanned — that sticker is in the cart", "warn");
-          return;
+          return true;
         }
         addVariant(v);
         feedback(true);
@@ -343,9 +344,11 @@ export default function SellPage() {
           `Added ${v.name} · ${v.size}${v.qty_on_hand <= 0 ? " (out of stock!)" : ""}${v.old_sticker ? " — old sticker, this size was re-stuck" : ""}`,
           v.qty_on_hand <= 0 || v.old_sticker ? "warn" : "ok"
         );
+        return true;
       } catch {
         feedback(false);
         showToast("Network error — tag not added, try again", "warn");
+        return false;
       }
     },
     [addVariant, showToast]
@@ -628,12 +631,27 @@ export default function SellPage() {
 
       {/* ---- manual search ---- */}
       <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search by name or SKU (tag won't scan?)"
-          className="w-full rounded-xl border border-slate-300 px-4 py-3 text-base outline-none focus:border-brand"
-        />
+        {/* A USB / Bluetooth scanner types the code and presses Enter, so Enter adds the
+            tag like a camera scan. The box clears at once so the next scan starts clean;
+            an unknown code (or no signal) comes back, if nothing new was typed, to retry. */}
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const code = query.trim();
+            if (!code) return;
+            setQuery("");
+            setResults([]);
+            if (!(await lookupAndAdd(code))) setQuery((cur) => (cur === "" ? code : cur));
+          }}
+        >
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            enterKeyHint="go"
+            placeholder="Scan a tag, or search by name or SKU"
+            className="w-full rounded-xl border border-slate-300 px-4 py-3 text-base outline-none focus:border-brand"
+          />
+        </form>
         {searching && <p className="px-1 pt-2 text-xs text-slate-400">Searching…</p>}
         {results.length > 0 && (
           <ul className="mt-2 max-h-64 divide-y divide-slate-100 overflow-auto">

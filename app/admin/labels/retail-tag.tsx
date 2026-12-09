@@ -22,7 +22,6 @@ export type TagRow = {
   size: string;
   price: number;
   category: string | null;
-  ean13: string | null;
   pattern: string | null; // products.sub_category — t-shirt GSM / fit
 };
 
@@ -34,21 +33,12 @@ export const MAKER = {
   email: "business@vhagar.co",
 };
 
-// What the barcode carries. A real EAN-13 when the variant has one; until GS1
-// numbers exist, a Code128 of the SKU — which our own scanners read fine, it
-// just isn't a retail GTIN.
-export function barcodeFor(row: TagRow): { value: string; format: "EAN13" | "CODE128"; retail: boolean } {
-  return row.ean13
-    ? { value: row.ean13, format: "EAN13", retail: true }
-    : { value: row.variant_sku, format: "CODE128", retail: false };
-}
-
-// EAN-13 is printed in its conventional 1-6-6 grouping, which is how the eye
-// checks a number against a carton.
-function humanCode(value: string, retail: boolean) {
-  if (!retail || value.length !== 13) return value;
-  return `${value.slice(0, 1)} ${value.slice(1, 7)} ${value.slice(7)}`;
-}
+// The barcode carries the same thing as the QR: the piece's own code, so a 2D
+// scanner fetches the exact piece whichever of the two it reads. A piece code is
+// 16-22 characters — too long for 2-dot bars on a 45mm tag at 203 dpi — so the
+// bars are drawn ONE printer dot per module (DOT_MM wide) and never stretched.
+export const DOT_MM = 25.4 / 203;
+export type Bar = { url: string; modules: number };
 
 const money = (n: number) =>
   new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
@@ -68,14 +58,13 @@ export function RetailTag({
   row,
   code,
   qrUrl,
-  barUrl,
+  bar,
 }: {
   row: TagRow;
-  code: string; // what the QR holds: the piece's own code once it has one, else the SKU
+  code: string; // what the QR and the barcode hold: the piece's own code once it has one, else the SKU
   qrUrl?: string;
-  barUrl?: string;
+  bar?: Bar;
 }) {
-  const bar = barcodeFor(row);
   // PRODUCT is the generic name the rules ask for, derived from the category the
   // whole system already splits on — never hand-typed per style.
   const product = isTshirt(row.category) ? "T-shirt" : "Shirt";
@@ -116,22 +105,14 @@ export function RetailTag({
         <p className="mt-[0.4mm] text-[4.6pt] leading-none text-black/70">(Incl. of all taxes)</p>
       </div>
 
-      {/* barcode */}
+      {/* barcode — the piece's code, one printer dot per module */}
       <div className="mt-[1.2mm] flex flex-col items-center">
-        {barUrl ? (
+        {bar ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={barUrl} alt={bar.value} className="tag-img h-[13mm] w-[38mm] object-fill" />
+          <img src={bar.url} alt={code} className="tag-img h-[13mm]"
+               style={{ width: `${bar.modules * DOT_MM}mm`, imageRendering: "pixelated" }} />
         ) : (
-          <div className="h-[13mm] w-[38mm] bg-slate-100" aria-hidden />
-        )}
-        {/* the barcode's OWN number, directly under it. Only a real EAN-13 has
-            one; while the barcode is still a Code128 of the SKU there is nothing
-            to print here, and the SKU sits under the QR instead of being shown
-            twice on a 45mm tag. */}
-        {bar.retail && (
-          <p className="mt-[0.5mm] font-mono text-[5.4pt] font-semibold leading-none tracking-[0.12em]">
-            {humanCode(bar.value, true)}
-          </p>
+          <div className="h-[13mm] w-[30mm] bg-slate-100" aria-hidden />
         )}
       </div>
 

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { matchesType, type ProductType } from "@/lib/product-type";
 import type { RestickBatch } from "@/lib/restick";
-import { RetailTag, barcodeFor, type TagRow } from "./retail-tag";
+import { RetailTag, type Bar, type TagRow } from "./retail-tag";
 
 type StockRow = {
   variant_sku: string;
@@ -95,9 +95,9 @@ export default function LabelsPage() {
 
   // QR cache (keyed by sku + pixel size so resizing regenerates)
   const [qrMap, setQrMap] = useState<Record<string, string>>({});
-  // retail tag: per-variant EAN + registration month, and the rendered barcodes
-  const [tagInfo, setTagInfo] = useState<Record<string, { ean13: string | null; pattern: string | null }>>({});
-  const [barMap, setBarMap] = useState<Record<string, string>>({});
+  // retail tag: per-variant pattern (picks the store price), and the rendered barcodes per piece code
+  const [tagInfo, setTagInfo] = useState<Record<string, { pattern: string | null }>>({});
+  const [barMap, setBarMap] = useState<Record<string, Bar>>({});
   // per-piece unit codes (each physical piece = one unique QR, once it has one)
   const [unitsByVariant, setUnitsByVariant] = useState<Record<string, string[]>>({});
   // ?batch=<id> — print exactly one QR re-stick batch (Admin → QR Re-stick, or the IMS)
@@ -106,7 +106,7 @@ export default function LabelsPage() {
   const [skip, setSkip] = useState<Set<string>>(new Set()); // codes unticked in the batch
   const [generating, setGenerating] = useState(false);
   const qrCache = useRef<Map<string, string>>(new Map());
-  const barCache = useRef<Map<string, string>>(new Map());
+  const barCache = useRef<Map<string, Bar>>(new Map());
 
   useEffect(() => {
     (async () => {
@@ -143,7 +143,7 @@ export default function LabelsPage() {
     let cancelled = false;
     fetch("/api/labels/tags", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : []))
-      .then((list: { variant_sku: string; ean13: string | null; pattern: string | null }[]) => {
+      .then((list: { variant_sku: string; pattern: string | null }[]) => {
         if (cancelled || !Array.isArray(list)) return;
         setTagInfo(Object.fromEntries(list.map((t) => [t.variant_sku, t])));
       })
@@ -279,16 +279,10 @@ export default function LabelsPage() {
     [stickers]
   );
 
-  // One barcode per VARIANT, not per piece: an EAN is a product number, so every
-  // tee of the same style+size shares it even though each has its own QR.
-  const tagSkus = useMemo(
-    () => Array.from(new Set(stickers.map((s) => s.row.variant_sku))),
-    [stickers]
-  );
-
+  // One barcode per PIECE: it holds the same code as the QR (see retail-tag.tsx).
   useEffect(() => {
     if (layout !== "retail") return;
-    const missing = tagSkus.filter((sku) => !barCache.current.has(sku));
+    const missing = uniqueCodes.filter((c) => !barCache.current.has(c));
     if (missing.length === 0) {
       setBarMap(Object.fromEntries(barCache.current));
       return;
@@ -296,34 +290,24 @@ export default function LabelsPage() {
     let cancelled = false;
     (async () => {
       const JsBarcode = (await import("jsbarcode")).default;
-      const bySku = new Map(stickers.map((s) => [s.row.variant_sku, s.row]));
-      // 120px tall at 2px/module: plenty of dots for a 203–300 dpi thermal head
-      const opts = { width: 2, height: 120, displayValue: false, margin: 0 } as const;
-      for (const sku of missing) {
+      // width 1 = one canvas pixel per module; the tag prints each pixel as one 203-dpi dot
+      const opts = { format: "CODE128", width: 1, height: 100, displayValue: false, margin: 0 } as const;
+      for (const code of missing) {
         if (cancelled) return;
-        const row = bySku.get(sku);
-        if (!row) continue;
-        const bar = barcodeFor({ ...row, ...tagInfo[sku] } as TagRow);
         const canvas = document.createElement("canvas");
         try {
-          JsBarcode(canvas, bar.value, { format: bar.format, ...opts });
+          JsBarcode(canvas, code, opts);
         } catch {
-          // a stored EAN that fails its own check digit would throw here — print
-          // the SKU rather than a blank box, and let the tag say it isn't retail
-          try {
-            JsBarcode(canvas, sku, { format: "CODE128", ...opts });
-          } catch {
-            continue;
-          }
+          continue;
         }
-        barCache.current.set(sku, canvas.toDataURL("image/png"));
+        barCache.current.set(code, { url: canvas.toDataURL("image/png"), modules: canvas.width });
       }
       if (!cancelled) setBarMap(Object.fromEntries(barCache.current));
     })();
     return () => {
       cancelled = true;
     };
-  }, [layout, tagSkus, tagInfo, stickers]);
+  }, [layout, uniqueCodes]);
 
   // generate any QR codes we don't have at the current pixel size (cached)
   useEffect(() => {
@@ -823,7 +807,7 @@ export default function LabelsPage() {
                       row={{ ...row, ...tagInfo[row.variant_sku] } as TagRow}
                       code={code}
                       qrUrl={qrFor(code)}
-                      barUrl={barMap[row.variant_sku]}
+                      bar={barMap[code]}
                     />
                   ) : (
                     <LabelContent row={row} code={code} qrUrl={qrFor(code)} horizontal={horizontal} qrMM={qrMM} />
@@ -842,7 +826,7 @@ export default function LabelsPage() {
                           row={{ ...row, ...tagInfo[row.variant_sku] } as TagRow}
                           code={code}
                           qrUrl={qrFor(code)}
-                          barUrl={barMap[row.variant_sku]}
+                          bar={barMap[code]}
                         />
                       ) : (
                         <LabelContent
