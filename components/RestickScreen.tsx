@@ -127,7 +127,6 @@ export default function RestickScreen({
   const [by, setBy] = useState("");
   const [grid, setGrid] = useState<GridStyle[]>([]);
   const [family, setFamily] = useState<Family | null>(null);
-  const [allRecent, setAllRecent] = useState(false);
   // editing a saved re-stick
   const [editing, setEditing] = useState<RestickBatch | null>(null);
   const [editCounts, setEditCounts] = useState<Record<string, string>>({});
@@ -136,7 +135,6 @@ export default function RestickScreen({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [rowMsg, setRowMsg] = useState<RowMsg | null>(null);
   const [prints, setPrints] = useState<PrintRow[]>([]);
-  const [allPrints, setAllPrints] = useState(false);
 
   const BY_KEY = "vhagar.restick.by";
   useEffect(() => { try { setBy(localStorage.getItem(BY_KEY) || ""); } catch { /* blocked */ } }, []);
@@ -397,12 +395,13 @@ export default function RestickScreen({
     </a>
   );
 
-  const shownPrints = allPrints ? prints : prints.slice(0, 5);
-  const printsBlock = prints.length > 0 && (
-    <div className="max-w-2xl">
+  const box = "max-h-[65vh] overflow-y-auto overscroll-contain";
+  const printsBlock = (
+    <div className="min-w-0">
       <h3 className={`mb-2 text-xs font-semibold uppercase ${C.muted}`}>Sticker print log</h3>
-      <ul className={`${C.card} ${C.divide}`}>
-        {shownPrints.map((p) => (
+      {prints.length === 0 && <p className={`${C.card} px-4 py-3 text-sm ${C.muted}`}>Nothing printed yet. Every print of a sticker sheet shows here.</p>}
+      {prints.length > 0 && <ul className={`${C.card} ${C.divide} ${box}`}>
+        {prints.map((p) => (
           <li key={p.id} className="flex items-start gap-3 px-4 py-2.5 text-sm">
             <span className="min-w-0 flex-1">
               <span className="block truncate font-semibold">{p.what}</span>
@@ -411,21 +410,15 @@ export default function RestickScreen({
             <span className="shrink-0 font-bold tabular-nums">{p.labels} <span className={`text-xs font-normal ${C.muted}`}>stickers</span></span>
           </li>
         ))}
-      </ul>
-      {prints.length > 5 && (
-        <button onClick={() => setAllPrints((v) => !v)} className={`mt-2 text-sm font-semibold ${C.muted}`}>
-          {allPrints ? "Show fewer" : `Show all ${prints.length}`}
-        </button>
-      )}
+      </ul>}
     </div>
   );
 
-  const shownRecent = allRecent ? recent : recent.slice(0, 5);
   const recentBlock = recent.length > 0 && (
-    <div className="max-w-2xl">
+    <div className="min-w-0">
       <h3 className={`mb-2 text-xs font-semibold uppercase ${C.muted}`}>Recent re-sticks</h3>
-      <ul className={`${C.card} ${C.divide}`}>
-        {shownRecent.map((b) => {
+      <ul className={`${C.card} ${C.divide} ${box}`}>
+        {recent.map((b) => {
           const voided = !!b.voided_at;
           const busy = busyId === b.id;
           const msg = rowMsg?.id === b.id ? rowMsg : null;
@@ -515,11 +508,6 @@ export default function RestickScreen({
           );
         })}
       </ul>
-      {recent.length > 5 && (
-        <button onClick={() => setAllRecent((v) => !v)} className={`mt-2 text-sm font-semibold ${C.muted}`}>
-          {allRecent ? "Show fewer" : `Show all ${recent.length}`}
-        </button>
-      )}
     </div>
   );
 
@@ -577,8 +565,12 @@ export default function RestickScreen({
 
       {error && <p className={C.err}>{error}</p>}
 
-      {!style && q.trim().length < 2 && recentBlock}
-      {!style && q.trim().length < 2 && printsBlock}
+      {!style && q.trim().length < 2 && (
+        <div className="grid max-w-6xl grid-cols-[repeat(auto-fit,minmax(min(100%,26rem),1fr))] items-start gap-4">
+          {recentBlock}
+          {printsBlock}
+        </div>
+      )}
 
       {!style && q.trim().length < 2 && families.length > 0 && (
         <div className={C.card}>
@@ -740,7 +732,7 @@ export default function RestickScreen({
         </div>
       )}
 
-      {style && recentBlock}
+      {style && <div className="max-w-2xl">{recentBlock}</div>}
     </div>
   );
 }
