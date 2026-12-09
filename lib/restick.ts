@@ -48,6 +48,7 @@ export async function findDesigns(q: string) {
     FROM variants v
     JOIN products p ON p.style_code = v.style_code
     WHERE v.variant_sku ILIKE ${like} OR p.name ILIKE ${like} OR v.style_code ILIKE ${like}
+       OR v.variant_sku = variant_of(${q})  -- a scanned piece code finds its own design
     GROUP BY v.style_code, p.name, p.color
     ORDER BY p.name, v.style_code
     LIMIT 60`) as { style_code: string; name: string; color: string | null; qty: number; restuck_at: string | null }[];

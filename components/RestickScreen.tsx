@@ -538,13 +538,27 @@ export default function RestickScreen({
 
       {!style && (
         <div className="space-y-2">
-          <input
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="Search product name or code…"
-            className={C.input}
-            autoFocus
-          />
+          {/* a scanner types the tag's code + Enter: when that finds one design, open it */}
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const s = q.trim();
+              if (s.length < 2) return;
+              try {
+                const d = await (await fetch(`/api/restick?q=${encodeURIComponent(s)}`, { cache: "no-store" })).json();
+                if (d.designs?.length === 1) open(d.designs[0].style_code);
+              } catch { /* no signal: the list below still works */ }
+            }}
+          >
+            <input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              enterKeyHint="search"
+              placeholder="Search, or scan a tag…"
+              className={C.input}
+              autoFocus
+            />
+          </form>
           {designs.length > 0 && (
             <ul className={`${C.card} ${C.divide}`}>
               {designs.map((d) => (
