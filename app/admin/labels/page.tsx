@@ -96,7 +96,7 @@ export default function LabelsPage() {
   // QR cache (keyed by sku + pixel size so resizing regenerates)
   const [qrMap, setQrMap] = useState<Record<string, string>>({});
   // retail tag: per-variant EAN + registration month, and the rendered barcodes
-  const [tagInfo, setTagInfo] = useState<Record<string, { ean13: string | null; mfg: string | null; pattern: string | null }>>({});
+  const [tagInfo, setTagInfo] = useState<Record<string, { ean13: string | null; pattern: string | null }>>({});
   const [barMap, setBarMap] = useState<Record<string, string>>({});
   // per-piece unit codes (each physical piece = one unique QR, once it has one)
   const [unitsByVariant, setUnitsByVariant] = useState<Record<string, string[]>>({});
@@ -130,6 +130,7 @@ export default function LabelsPage() {
         const d = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(d?.message || "That re-stick batch wasn't found.");
         setBatch(d);
+        setLayout("retail"); // re-stuck pieces get the approved store tag (9 Dec 2026)
         if (only.size) setSkip(new Set((d.codes || []).map((c: { code: string }) => c.code).filter((c: string) => !only.has(c))));
       })
       .catch((e) => setBatchErr(e.message || "No signal — couldn't load the batch."));
@@ -142,7 +143,7 @@ export default function LabelsPage() {
     let cancelled = false;
     fetch("/api/labels/tags", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : []))
-      .then((list: { variant_sku: string; ean13: string | null; mfg: string | null; pattern: string | null }[]) => {
+      .then((list: { variant_sku: string; ean13: string | null; pattern: string | null }[]) => {
         if (cancelled || !Array.isArray(list)) return;
         setTagInfo(Object.fromEntries(list.map((t) => [t.variant_sku, t])));
       })
@@ -820,6 +821,7 @@ export default function LabelsPage() {
                   {layout === "retail" ? (
                     <RetailTag
                       row={{ ...row, ...tagInfo[row.variant_sku] } as TagRow}
+                      code={code}
                       qrUrl={qrFor(code)}
                       barUrl={barMap[row.variant_sku]}
                     />
@@ -838,6 +840,7 @@ export default function LabelsPage() {
                       {layout === "retail" ? (
                         <RetailTag
                           row={{ ...row, ...tagInfo[row.variant_sku] } as TagRow}
+                          code={code}
                           qrUrl={qrFor(code)}
                           barUrl={barMap[row.variant_sku]}
                         />

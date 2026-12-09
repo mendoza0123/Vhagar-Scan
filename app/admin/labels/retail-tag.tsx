@@ -7,7 +7,8 @@
 // pre-packed garment: the generic name, net quantity, month & year of
 // manufacture, the MRP marked "incl. of all taxes", the manufacturer's name and
 // address, and a consumer-care contact. Every one of those is a field below —
-// none of them is decoration, so none of them should be dropped to win space.
+// none of them is decoration, so none of them should be dropped to win space —
+// except the month of manufacture, left off on management's call (9 Dec 2026).
 
 import { isTshirt } from "@/lib/product-type";
 import { shortColour } from "@/lib/short-colour";
@@ -22,7 +23,6 @@ export type TagRow = {
   price: number;
   category: string | null;
   ean13: string | null;
-  mfg: string | null; // "MM/YYYY", already converted to IST by the route
   pattern: string | null; // products.sub_category — t-shirt GSM / fit
 };
 
@@ -66,10 +66,12 @@ function Field({ k, v }: { k: string; v: string }) {
 
 export function RetailTag({
   row,
+  code,
   qrUrl,
   barUrl,
 }: {
   row: TagRow;
+  code: string; // what the QR holds: the piece's own code once it has one, else the SKU
   qrUrl?: string;
   barUrl?: string;
 }) {
@@ -98,7 +100,6 @@ export function RetailTag({
         {store?.kind && <Field k="Category" v={store.kind} />}
         <Field k="Size" v={row.size} />
         {shortColour(row.color) && <Field k="Colour" v={shortColour(row.color)} />}
-        <Field k="Mfg. Mo/Yr" v={row.mfg ?? "—"} />
         <Field k="Net Qty" v="1 N" />
       </div>
 
@@ -138,14 +139,15 @@ export function RetailTag({
       <div className="mt-[1.5mm] flex flex-col items-center">
         {qrUrl ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={qrUrl} alt={row.variant_sku} className="tag-img h-[20mm] w-[20mm]" />
+          <img src={qrUrl} alt={code} className="tag-img h-[20mm] w-[20mm]" />
         ) : (
           <div className="h-[20mm] w-[20mm] bg-slate-100" aria-hidden />
         )}
-        {/* the product code belongs to the QR: it is what the QR resolves to, and
-            what anyone keys in by hand when a scan won't take */}
+        {/* the code belongs to the QR: it is exactly what the QR holds, and what
+            anyone keys in by hand when a scan won't take — the piece's own code, so a
+            hand-keyed sale still retires that piece */}
         <p className="mt-[0.4mm] font-mono text-[5.4pt] font-bold leading-none tracking-[0.06em]">
-          {row.variant_sku}
+          {code}
         </p>
       </div>
 
