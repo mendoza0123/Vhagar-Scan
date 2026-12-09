@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { unstable_noStore as noStore } from "next/cache";
 import { sql } from "@/lib/db";
+import { forStore } from "@/lib/store-mode";
 
 export const dynamic = "force-dynamic";
 
@@ -23,7 +24,7 @@ export async function GET(req: NextRequest) {
       FROM v_stock
       WHERE style_code = ${style}
       ORDER BY COALESCE(array_position(${SIZE_ORDER}::text[], upper(size)), 99), size`;
-    return NextResponse.json(rows);
+    return NextResponse.json(await forStore(rows as any[]));
   }
 
   const q = (req.nextUrl.searchParams.get("q") || "").trim();
@@ -53,5 +54,5 @@ export async function GET(req: NextRequest) {
     ORDER BY name, size
     LIMIT 50`;
 
-  return NextResponse.json(rows);
+  return NextResponse.json(await forStore(rows as any[]));
 }

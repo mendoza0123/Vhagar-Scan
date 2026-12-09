@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { unstable_noStore as noStore } from "next/cache";
 import { sql } from "@/lib/db";
+import { forStore } from "@/lib/store-mode";
 
 export const dynamic = "force-dynamic";
 
@@ -21,9 +22,9 @@ export async function GET(req: NextRequest) {
       SELECT variant_sku, qty_on_hand, needs_price, price::float8 AS price
       FROM variants
       WHERE variant_sku = ANY(${skus}::text[])`;
-    return NextResponse.json(rows);
+    return NextResponse.json(await forStore(rows as any[]));
   }
 
   const rows = await sql`SELECT * FROM v_stock`;
-  return NextResponse.json(rows);
+  return NextResponse.json(await forStore(rows as any[]));
 }

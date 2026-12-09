@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { unstable_noStore as noStore } from "next/cache";
 import { sql } from "@/lib/db";
+import { forStore } from "@/lib/store-mode";
 
 // Never cache: stock changes live at the booth.
 export const dynamic = "force-dynamic";
@@ -44,5 +45,6 @@ export async function GET(
                       WHERE l.variant_sku = ${sku} AND r.voided_at IS NULL) AS restuck`;
     old_sticker = o.unit_status === "void" || (sku === scanned && o.restuck === true);
   } catch { /* not switched on yet */ }
-  return NextResponse.json({ ...rows[0], unit_code: sku === scanned ? null : scanned, old_sticker });
+  const [row] = await forStore([rows[0] as any]);  // store POS: store price + the store's stock
+  return NextResponse.json({ ...row, unit_code: sku === scanned ? null : scanned, old_sticker });
 }

@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { unstable_noStore as noStore } from "next/cache";
 import { sql } from "@/lib/db";
+import { STORE_LOCATION } from "@/lib/store-mode";
 import { billNo, dayFilter } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
@@ -29,6 +30,9 @@ export async function GET(req: NextRequest) {
         WHERE (s.created_at AT TIME ZONE 'Asia/Kolkata')::date
               = COALESCE(${day.exact}::date, (now() AT TIME ZONE 'Asia/Kolkata')::date - ${day.back}::int)
           AND NOT s.is_test
+          AND CASE WHEN ${STORE_LOCATION}::text IS NULL
+                   THEN s.location NOT IN (SELECT code FROM locations WHERE kind = 'store')
+                   ELSE s.location = ${STORE_LOCATION}::text END
         ORDER BY s.id DESC, si.id`
     : await sql`
         SELECT s.id, s.bill_no, s.created_at, s.sold_by, s.payment_method, s.channel, s.freebie, s.offer,
@@ -39,6 +43,9 @@ export async function GET(req: NextRequest) {
                si.line_total::float8 AS line_total
         FROM sales s JOIN sale_items si ON si.sale_id = s.id
         WHERE NOT s.is_test
+          AND CASE WHEN ${STORE_LOCATION}::text IS NULL
+                   THEN s.location NOT IN (SELECT code FROM locations WHERE kind = 'store')
+                   ELSE s.location = ${STORE_LOCATION}::text END
         ORDER BY s.id DESC, si.id`;
 
   const header = [

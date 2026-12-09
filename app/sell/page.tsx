@@ -6,6 +6,11 @@ import dynamic from "next/dynamic";
 import { money } from "@/lib/format";
 import { normalizePhone } from "@/lib/phone";
 import { OFFER_SET, tierPct, CLOCK_OFF, priceBill } from "@/lib/offers";
+
+// The store POS (NEXT_PUBLIC_STORE_LOCATION set) sells flat at the store selling
+// price: no offers, clock game, gifts or discount, and the price isn't editable.
+// The server enforces the same (app/api/sales, lib/store-mode.ts).
+const STORE = !!process.env.NEXT_PUBLIC_STORE_LOCATION;
 import { hasLeft } from "@/lib/staff";
 import { useStaffList } from "@/lib/use-staff-list";
 
@@ -149,7 +154,7 @@ export default function SellPage() {
   const PM_LABEL: Record<string, string> = { cash: "Cash", card: "Card", upi: "UPI", other: "Other" };
   const togglePayment = (p: string) => setPayments([p]);
   const paymentStr = payments.map((p) => PM_LABEL[p]).join(" + ");
-  const [channel, setChannel] = useState("Exhibition");
+  const [channel, setChannel] = useState(STORE ? "Retail Store" : "Exhibition");
   const [channelOther, setChannelOther] = useState("");
   const [freebieCounts, setFreebieCounts] = useState<Record<string, number>>({ ...NO_FREEBIES });
   const [preview, setPreview] = useState(false);
@@ -454,7 +459,9 @@ export default function SellPage() {
   // ---- offers + final bill (rules in lib/offers.ts) ----
   // Buy 2/3/4 = 20/25/30% off the whole bill — every piece counts.
   const { pct, tierAmt, offTier, offClock, offerDiscount, discountNum, total } =
-    priceBill({ subtotal, pieces, discount, tierDismissed, clockWon });
+    priceBill(STORE
+      ? { subtotal, pieces, discount: "0", tierDismissed: true, clockWon: false }
+      : { subtotal, pieces, discount, tierDismissed, clockWon });
   const tierLabel = `Buy ${Math.min(pieces, 4)}${pieces > 4 ? "+" : ""} get ${pct}% off`;
 
   // Emptying the cart a line at a time is the other way a bill ends, so the
@@ -524,7 +531,7 @@ export default function SellPage() {
       soldBy: soldBy.trim() || null,
       paymentMethod: payments.join(" + "),
       channel: saleChannel,
-      freebie: freebieStr,
+      freebie: STORE ? null : freebieStr,
       customer: { name: name.trim() || null, phone: normalizePhone(phone), email: email.trim() || null, address: address.trim() || null },
     };
 
@@ -746,7 +753,10 @@ export default function SellPage() {
                     </button>
                   </div>
 
-                  {/* editable price */}
+                  {/* editable price (booth); fixed store selling price (store) */}
+                  {STORE ? (
+                    <span className="text-base font-semibold tabular-nums">{money(Number(l.price) || 0)}</span>
+                  ) : (
                   <div className="flex items-center gap-1">
                     <span className="text-slate-400">₹</span>
                     <input
@@ -761,10 +771,11 @@ export default function SellPage() {
                       }`}
                     />
                   </div>
+                  )}
                 </div>
 
-                {/* where THIS piece physically came from (Naushi's fix) */}
-                <div className="mt-2 flex items-center gap-1.5">
+                {/* where THIS piece physically came from (Naushi's fix) — booth only */}
+                {!STORE && <div className="mt-2 flex items-center gap-1.5">
                   <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">From</span>
                   {(["rack", "carton", "display"] as Source[]).map((s) => (
                     <button
@@ -775,7 +786,7 @@ export default function SellPage() {
                       {SRC_LABEL[s]}
                     </button>
                   ))}
-                </div>
+                </div>}
 
                 <div className="mt-2 flex items-center justify-between">
                   {block ? (
@@ -802,6 +813,9 @@ export default function SellPage() {
       {cart.length > 0 && (
         <section className="flex flex-col gap-2 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
           <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Point of sale</p>
+          {STORE ? (
+            <p className="rounded-xl bg-slate-50 px-3 py-2 text-sm font-medium text-slate-700">Vhagar Retail Store</p>
+          ) : (
           <div className="grid grid-cols-4 gap-2">
             {["Exhibition", "Shopify", "Flipkart", "Other"].map((c) => (
               <button
@@ -813,7 +827,8 @@ export default function SellPage() {
               </button>
             ))}
           </div>
-          {channel === "Other" && (
+          )}
+          {!STORE && channel === "Other" && (
             <input value={channelOther} onChange={(e) => setChannelOther(e.target.value)} placeholder="Type channel" className="rounded-xl border border-slate-300 px-4 py-2.5 text-base outline-none focus:border-brand" />
           )}
 
@@ -843,6 +858,7 @@ export default function SellPage() {
             />
           )}
 
+          {!STORE && (<>
           <p className="mt-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Freebie given</p>
           <div className="grid grid-cols-2 gap-2">
             {FREEBIE_OPTIONS.map((f) => {
@@ -914,6 +930,7 @@ export default function SellPage() {
               ? `⏱ Clock stopped at 10.00 s · ${money(offClock)} off ✓ (tap to undo)`
               : `⏱ Stopped the clock at 10.00 s? Tap for ₹${CLOCK_OFF} off`}
           </button>
+          </>)}
 
           <p className="mt-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Customer &amp; payment</p>
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Name (required)" className={`rounded-xl border px-4 py-2.5 text-base outline-none focus:border-brand ${nameOk ? "border-slate-300" : "border-amber-400 bg-amber-50"}`} />
@@ -964,7 +981,7 @@ export default function SellPage() {
             <span className="text-slate-500">Subtotal</span>
             <span className="font-medium">{money(subtotal)}</span>
           </div>
-          <div className="mb-2 flex items-center justify-between text-sm">
+          {!STORE && <div className="mb-2 flex items-center justify-between text-sm">
             <span className="text-slate-500">Discount</span>
             <div className="flex items-center gap-1">
               <span className="text-slate-400">₹</span>
@@ -977,7 +994,7 @@ export default function SellPage() {
                 className="w-24 rounded-lg border border-slate-300 px-2 py-1 text-right outline-none focus:border-brand"
               />
             </div>
-          </div>
+          </div>}
           {offTier > 0 && (
             <div className="mb-2 flex items-center justify-between text-sm">
               <span className="text-slate-500">🎉 {tierLabel}

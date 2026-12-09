@@ -41,6 +41,7 @@ type Props = {
   note: string | null;
   freebie: string | null;
   soldBy: string | null;
+  isStore?: boolean; // a store bill: no gifts to edit
 };
 
 const PM_LABEL: Record<string, string> = { cash: "Cash", card: "Card", upi: "UPI", other: "Other" };
@@ -316,6 +317,7 @@ export default function BillActions(p: Props) {
                 />
               )}
 
+              {!p.isStore && (<>
               <p className="mt-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Freebies given</p>
               <div className="grid grid-cols-2 gap-2">
                 {FREEBIE_NAMES.map((n) => {
@@ -333,6 +335,7 @@ export default function BillActions(p: Props) {
                 })}
               </div>
               <p className="text-xs text-slate-400">Cap and Key Chain print on the bill as FREE lines; bags are only recorded.</p>
+              </>)}
             </div>
             <div className="mt-4 grid grid-cols-2 gap-2">
               <button onClick={() => setEditing(false)} className="btn btn-ghost">Cancel</button>

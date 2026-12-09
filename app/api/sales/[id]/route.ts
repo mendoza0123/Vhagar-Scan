@@ -82,7 +82,9 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
 
   await sql`UPDATE sales SET
       customer_name = ${name}, customer_phone = ${phone}, customer_email = ${email},
-      delivery_method = ${address}, note = ${note}, freebie = ${freebie},
+      delivery_method = ${address}, note = ${note},
+      -- the store gives no gifts: a store bill's freebie stays empty
+      freebie = CASE WHEN location IN (SELECT code FROM locations WHERE kind = 'store') THEN NULL ELSE ${freebie} END,
       sold_by = COALESCE(${soldBy}, sold_by),
       payment_method = COALESCE(${pm}, payment_method)
     WHERE id = ${id} AND status = 'completed'`;

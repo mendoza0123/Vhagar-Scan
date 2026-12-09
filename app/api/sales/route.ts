@@ -4,6 +4,7 @@ import { sql } from "@/lib/db";
 import { billNo, dayFilter } from "@/lib/format";
 import { normalizePhone } from "@/lib/phone";
 import { OFFER_SET } from "@/lib/offers";
+import { STORE_LOCATION, storeInfo } from "@/lib/store-mode";
 
 export const dynamic = "force-dynamic";
 
@@ -33,7 +34,9 @@ export async function POST(req: NextRequest) {
       { status: 409 });
 
   const rawItems: any[] = Array.isArray(body?.items) ? body.items : [];
-  const discount = Math.max(0, Number(body?.discount) || 0);
+  // The store sells flat (store selling price, no offers, gifts or discount) —
+  // enforced here, whatever a screen sends.
+  const discount = STORE_LOCATION ? 0 : Math.max(0, Number(body?.discount) || 0);
   const soldBy: string | null = body?.soldBy?.toString().trim() || null;
   const note: string | null = body?.note?.toString().trim() || null;
   const customerName: string | null =
@@ -49,9 +52,9 @@ export async function POST(req: NextRequest) {
       { error: "invalid_phone", message: "Enter a valid 10-digit mobile number." }, { status: 400 });
   const address: string | null = body?.customer?.address?.toString().trim() || null;
   const customerEmail: string | null = body?.customer?.email?.toString().trim() || null;
-  const channel: string | null = body?.channel?.toString().trim() || null;
-  const freebie: string | null = body?.freebie?.toString().trim() || null;
-  const offer: string | null = body?.offer?.toString().trim() || null;
+  const channel: string | null = STORE_LOCATION ? "Retail Store" : body?.channel?.toString().trim() || null;
+  const freebie: string | null = STORE_LOCATION ? null : body?.freebie?.toString().trim() || null;
+  const offer: string | null = STORE_LOCATION ? null : body?.offer?.toString().trim() || null;
   // Payment can be split ("cash + upi") — keep only known tokens, joined stably.
   const pmTokens = (body?.paymentMethod || "cash").toString().toLowerCase().split(/[^a-z]+/)
     .filter((t: string, i: number, a: string[]) => ["cash", "card", "upi", "other"].includes(t) && a.indexOf(t) === i);
@@ -87,9 +90,22 @@ export async function POST(req: NextRequest) {
   // ---- defensive needs_price guard (the UI enforces this too) ----
   const skus = items.map((i) => i.sku);
   const meta = await sql`
-    SELECT variant_sku, needs_price, qty_on_hand
+    SELECT variant_sku, needs_price, qty_on_hand, price::float8 AS price
     FROM variants WHERE variant_sku = ANY(${skus}::text[])`;
   const metaBySku = new Map(meta.map((m: any) => [m.variant_sku, m]));
+
+  // Store: every line is charged the store selling price (else the MRP), set here.
+  if (STORE_LOCATION) {
+    const info = await storeInfo(skus);
+    for (const it of items) {
+      const m: any = metaBySku.get(it.sku);
+      if (!m) continue; // reported as unknown_sku just below
+      const p = info.get(it.sku)?.price ?? (m.needs_price ? null : Number(m.price));
+      if (p == null || p <= 0) return NextResponse.json({ error: "needs_price", sku: it.sku }, { status: 400 });
+      it.price = p;
+      m.needs_price = false;
+    }
+  }
 
   for (const it of items) {
     const m = metaBySku.get(it.sku);
@@ -106,7 +122,12 @@ export async function POST(req: NextRequest) {
   // ---- atomic checkout ----
   try {
     const payload = JSON.stringify(items);
-    const rows = await sql`
+    // the store sells ITS stock (process_sale_at books the sale + stock + ledger there)
+    const rows = STORE_LOCATION
+      ? await sql`
+      SELECT process_sale_at(${STORE_LOCATION}, ${payload}::jsonb, NULL, ${discount}, ${customerName},
+                             ${customerPhone}, ${paymentMethod}, ${soldBy}, ${note}) AS id`
+      : await sql`
       SELECT process_sale(
         ${payload}::jsonb,
         NULL,
@@ -120,11 +141,18 @@ export async function POST(req: NextRequest) {
     const id = Number(rows[0].id);
     // nextval, not a row count — two counters billing at once must never be
     // handed the same number. Keeps the real series gapless despite test bills.
-    const [{ n }] = await sql`
-      SELECT nextval(${isTest ? "sales_test_seq" : "sales_bill_seq"}::regclass)::int AS n`;
-    const bill_no = isTest
-      ? `VH-2026-Test${String(n).padStart(2, "0")}`
-      : `VH-2026-${String(n).padStart(4, "0")}`;
+    // The store has its own series (VRS-0001…), apart from the booth's VH-2026-…
+    let bill_no: string;
+    if (STORE_LOCATION && !isTest) {
+      const [{ no }] = await sql`SELECT next_bill_no(${STORE_LOCATION}) AS no`;
+      bill_no = no;
+    } else {
+      const [{ n }] = await sql`
+        SELECT nextval(${isTest ? "sales_test_seq" : "sales_bill_seq"}::regclass)::int AS n`;
+      bill_no = isTest
+        ? `VH-2026-Test${String(n).padStart(2, "0")}`
+        : `VH-2026-${String(n).padStart(4, "0")}`;
+    }
 
     // Deduct the sold pieces from the index STAFF SAID they came from (rack /
     // carton / display). Best-effort: a failure here never blocks the sale;
@@ -135,7 +163,8 @@ export async function POST(req: NextRequest) {
     // deducts nothing. Left as-is — guessing a carton instead would make THAT
     // box wrong, and the index only ever under-claims, never oversells.
     try {
-      await sql`UPDATE sales SET loc_taken = cartons_consume_src(${payload}::jsonb) WHERE id = ${id}`;
+      // the box index (cartons / booth rack / display) is the warehouse's; the store has none
+      if (!STORE_LOCATION) await sql`UPDATE sales SET loc_taken = cartons_consume_src(${payload}::jsonb) WHERE id = ${id}`;
     } catch {
       /* location index is a locator; the sale itself already succeeded */
     }
@@ -168,7 +197,10 @@ export async function POST(req: NextRequest) {
     if (isOversell) {
       // Return current stock for the cart so the client can show exactly
       // which lines are short, and keep the cart intact for a retry.
-      const stock = await sql`
+      // the store's own count when selling at the store
+      const stock = STORE_LOCATION
+        ? Array.from((await storeInfo(skus)).entries()).map(([variant_sku, i]) => ({ variant_sku, qty_on_hand: i.here }))
+        : await sql`
         SELECT variant_sku, qty_on_hand
         FROM variants WHERE variant_sku = ANY(${skus}::text[])`;
       return NextResponse.json(
@@ -212,6 +244,9 @@ export async function GET(req: NextRequest) {
                  AND (si.name ILIKE ${qLike} OR si.variant_sku ILIKE ${qLike} OR si.size = ${qSize})) AS matched
       FROM sales s
       WHERE NOT s.is_test AND s.status = 'completed'
+          AND CASE WHEN ${STORE_LOCATION}::text IS NULL
+                   THEN s.location NOT IN (SELECT code FROM locations WHERE kind = 'store')
+                   ELSE s.location = ${STORE_LOCATION}::text END
         AND (s.bill_no ILIKE ${qLike} OR s.customer_name ILIKE ${qLike}
              OR s.customer_phone ILIKE ${qLike} OR s.sold_by ILIKE ${qLike}
              OR EXISTS (SELECT 1 FROM sale_items si WHERE si.sale_id = s.id
@@ -243,6 +278,9 @@ export async function GET(req: NextRequest) {
         WHERE (s.created_at AT TIME ZONE 'Asia/Kolkata')::date
               = COALESCE(${day.exact}::date, (now() AT TIME ZONE 'Asia/Kolkata')::date - ${day.back}::int)
           AND NOT s.is_test AND s.status = 'completed'
+          AND CASE WHEN ${STORE_LOCATION}::text IS NULL
+                   THEN s.location NOT IN (SELECT code FROM locations WHERE kind = 'store')
+                   ELSE s.location = ${STORE_LOCATION}::text END
         ORDER BY s.id DESC`
     : await sql`
         SELECT s.id, s.bill_no, s.subtotal::float8 AS subtotal,
@@ -251,6 +289,9 @@ export async function GET(req: NextRequest) {
                (SELECT count(*)::int FROM sale_items si WHERE si.sale_id = s.id) AS item_count
         FROM sales s
         WHERE NOT s.is_test AND s.status = 'completed'
+          AND CASE WHEN ${STORE_LOCATION}::text IS NULL
+                   THEN s.location NOT IN (SELECT code FROM locations WHERE kind = 'store')
+                   ELSE s.location = ${STORE_LOCATION}::text END
         ORDER BY s.id DESC
         LIMIT 200`;
 

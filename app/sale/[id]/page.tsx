@@ -65,22 +65,25 @@ type SaleItem = {
   qty: number;
   line_total: number;
   image_url: string | null;
+  hsn: string | null;
 };
 
 async function getSale(id: number) {
   noStore();
   const rows = await sql`
-    SELECT id, bill_no, subtotal::float8 AS subtotal, discount::float8 AS discount,
-           total::float8 AS total, payment_method, customer_name, customer_phone,
-           customer_email, delivery_method, freebie, offer, note, sold_by, status, created_at
-    FROM sales WHERE id = ${id}`;
+    SELECT s.id, s.bill_no, s.subtotal::float8 AS subtotal, s.discount::float8 AS discount,
+           s.total::float8 AS total, s.payment_method, s.customer_name, s.customer_phone,
+           s.customer_email, s.delivery_method, s.freebie, s.offer, s.note, s.sold_by, s.status, s.created_at,
+           l.kind AS loc_kind, l.address AS loc_address, l.bill_hours, l.bill_terms
+    FROM sales s LEFT JOIN locations l ON l.code = s.location
+    WHERE s.id = ${id}`;
   if (rows.length === 0) return null;
   const sale = rows[0] as any;
   // The photo is joined live (not snapshotted) so a later/better product shot
   // shows on an old bill too. The bill TEXT stays the snapshot taken at sale time.
   const items = (await sql`
     SELECT si.variant_sku, si.name, si.size, si.unit_price::float8 AS unit_price,
-           si.qty, si.line_total::float8 AS line_total, p.image_url
+           si.qty, si.line_total::float8 AS line_total, p.image_url, si.hsn
     FROM sale_items si
     LEFT JOIN variants v ON v.variant_sku = si.variant_sku
     LEFT JOIN products p ON p.style_code = v.style_code
@@ -109,6 +112,12 @@ export default async function BillPage({ params }: { params: { id: string } }) {
   if (!sale) notFound();
 
   const billNo = sale.bill_no ?? deriveBillNo(sale.id);
+  // A sale at a store prints the store bill: HSN column, the store's address and
+  // hours, its terms. Every other bill is unchanged.
+  const store = sale.loc_kind === "store";
+  const storeTerms: string[] = (sale.bill_terms || "").split("\n").map((t: string) => t.trim()).filter(Boolean);
+  const hsnCell = (v: string | null) =>
+    store ? <td className="border border-black px-3 py-2.5 text-center tabular-nums">{v || ""}</td> : null;
   const freebies = parseFreebies(sale.freebie);
   // Itemise the discount: each offer on its own line, and whatever's left of the
   // stored total discount after the offers is a plain manual discount.
@@ -277,6 +286,7 @@ export default async function BillPage({ params }: { params: { id: string } }) {
               <tr className="bg-black text-left text-sm uppercase tracking-wide text-white">
                 <th className="w-16 border border-black px-3 py-2.5 font-semibold">Qty</th>
                 <th className="border border-black px-3 py-2.5 font-semibold">Description</th>
+                {store && <th className="w-20 border border-black px-3 py-2.5 text-center font-semibold">HSN</th>}
                 <th className="w-28 border border-black px-3 py-2.5 text-right font-semibold">Price</th>
                 <th className="w-32 border border-black px-3 py-2.5 text-right font-semibold">Amount</th>
               </tr>
@@ -289,6 +299,7 @@ export default async function BillPage({ params }: { params: { id: string } }) {
                     <span className="font-medium">{l.name}</span>
                     <span className="text-slate-500"> · {l.size} · {l.variant_sku}</span>
                   </td>
+                  {hsnCell(l.hsn)}
                   <td className="border border-black px-3 py-2.5 text-right tabular-nums">{money(l.unit_price)}</td>
                   <td className="border border-black px-3 py-2.5 text-right font-medium tabular-nums">{money(l.line_total)}</td>
                 </tr>
@@ -307,6 +318,7 @@ export default async function BillPage({ params }: { params: { id: string } }) {
                       </span>
                     </div>
                   </td>
+                  {hsnCell(null)}
                   <td className="border border-black px-3 py-2 text-right tabular-nums text-slate-400 line-through">
                     {f.mrp ? money(f.mrp) : ""}
                   </td>
@@ -317,6 +329,7 @@ export default async function BillPage({ params }: { params: { id: string } }) {
                 <tr key={`pad-${i}`}>
                   <td className="border border-black px-3 py-2.5">&nbsp;</td>
                   <td className="border border-black px-3 py-2.5" />
+                  {hsnCell(null)}
                   <td className="border border-black px-3 py-2.5" />
                   <td className="border border-black px-3 py-2.5" />
                 </tr>
@@ -338,32 +351,33 @@ export default async function BillPage({ params }: { params: { id: string } }) {
               <colgroup>
                 <col className="w-16" />
                 <col />
+                {store && <col className="w-20" />}
                 <col className="w-28" />
                 <col className="w-32" />
               </colgroup>
               <tbody>
                 {hasDiscount && (
                   <tr>
-                    <td className="border border-black px-3 py-2 text-right" colSpan={3}>Subtotal</td>
+                    <td className="border border-black px-3 py-2 text-right" colSpan={store ? 4 : 3}>Subtotal</td>
                     <td className="border border-black px-3 py-2 text-right tabular-nums">{money(sale.subtotal)}</td>
                   </tr>
                 )}
                 {offerLines.map((o, i) => (
                   <tr key={`offer-${i}`}>
-                    <td className="border border-black px-3 py-2 text-right" colSpan={3}>{o.label}</td>
+                    <td className="border border-black px-3 py-2 text-right" colSpan={store ? 4 : 3}>{o.label}</td>
                     <td className="border border-black px-3 py-2 text-right tabular-nums">− {money(o.amount)}</td>
                   </tr>
                 ))}
                 {manualDiscount > 0.5 && (
                   <tr>
-                    <td className="border border-black px-3 py-2 text-right" colSpan={3}>
+                    <td className="border border-black px-3 py-2 text-right" colSpan={store ? 4 : 3}>
                       Discount{showPct ? ` — ${wholePct}% off` : ""}
                     </td>
                     <td className="border border-black px-3 py-2 text-right tabular-nums">− {money(manualDiscount)}</td>
                   </tr>
                 )}
                 <tr className="text-[15px] font-semibold">
-                  <td className="border border-black px-3 py-3" colSpan={2}>
+                  <td className="border border-black px-3 py-3" colSpan={store ? 3 : 2}>
                     <span className="text-xs uppercase tracking-wide text-slate-500">Sold by</span>{" "}
                     {sale.sold_by || ""}
                   </td>
@@ -385,6 +399,12 @@ export default async function BillPage({ params }: { params: { id: string } }) {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex items-start gap-3 text-[13px] leading-snug">
                 <PinIcon />
+                {store ? (
+                  <p>
+                    {sale.loc_address}
+                    {sale.bill_hours && <><br /><span className="font-semibold">Store open {sale.bill_hours}</span></>}
+                  </p>
+                ) : (
                 <p>
                   Essgee Option One,<br />
                   3rd Floor, Shop No. 333-336,<br />
@@ -392,6 +412,7 @@ export default async function BillPage({ params }: { params: { id: string } }) {
                   Senapati Bapat Marg, Prabhadevi,<br />
                   Mumbai - 400013
                 </p>
+                )}
               </div>
               <div className="flex flex-col justify-center gap-3 text-[14px] sm:pl-6">
                 <span className="flex items-center gap-3"><PhoneIcon /> +91-88303 97228</span>
@@ -406,7 +427,9 @@ export default async function BillPage({ params }: { params: { id: string } }) {
             <p className="text-sm font-bold uppercase tracking-wide">Terms &amp; Conditions</p>
             <ul className="mt-1 space-y-0.5 text-[13px]">
               <li>• Thank you for your purchase.</li>
-              <li>• No Exchange, No Return, No Refund.</li>
+              {store
+                ? storeTerms.map((t) => <li key={t}>• {t}</li>)
+                : <li>• No Exchange, No Return, No Refund.</li>}
             </ul>
           </div>
 
@@ -432,6 +455,7 @@ export default async function BillPage({ params }: { params: { id: string } }) {
           note={sale.note}
           freebie={sale.freebie}
           soldBy={sale.sold_by}
+          isStore={store}
         />
       </div>
     </main>
