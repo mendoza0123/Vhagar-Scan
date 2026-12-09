@@ -11,6 +11,7 @@
 
 import { isTshirt } from "@/lib/product-type";
 import { shortColour } from "@/lib/short-colour";
+import { storePrice } from "@/lib/store-price";
 
 export type TagRow = {
   variant_sku: string;
@@ -22,6 +23,7 @@ export type TagRow = {
   category: string | null;
   ean13: string | null;
   mfg: string | null; // "MM/YYYY", already converted to IST by the route
+  pattern: string | null; // products.sub_category — t-shirt GSM / fit
 };
 
 // Fixed on the tag — the declared manufacturer and the consumer-care contact.
@@ -75,6 +77,8 @@ export function RetailTag({
   // PRODUCT is the generic name the rules ask for, derived from the category the
   // whole system already splits on — never hand-typed per style.
   const product = isTshirt(row.category) ? "T-shirt" : "Shirt";
+  // the store sells at the price chart's price; the MRP (= the online price) stays as it is
+  const store = storePrice(row.category, row.pattern);
 
   return (
     <div className="flex h-full w-full flex-col text-black">
@@ -91,15 +95,23 @@ export function RetailTag({
       {/* the declared particulars */}
       <div className="space-y-[0.4mm] text-[5.6pt]">
         <Field k="PRODUCT" v={product} />
+        {store?.kind && <Field k="Category" v={store.kind} />}
         <Field k="Size" v={row.size} />
         {shortColour(row.color) && <Field k="Colour" v={shortColour(row.color)} />}
         <Field k="Mfg. Mo/Yr" v={row.mfg ?? "—"} />
         <Field k="Net Qty" v="1 N" />
       </div>
 
-      {/* MRP — the one number a customer looks for, so it gets the big type */}
+      {/* MRP, then the store's selling price — the number the customer pays, so it gets the big type */}
       <div className="mt-[1mm] border-y border-black py-[0.8mm] text-center">
-        <p className="text-[8.5pt] font-extrabold leading-none">MRP ₹ {money(row.price)}</p>
+        {store ? (
+          <>
+            <p className="text-[6.2pt] font-semibold leading-none">MRP ₹ {money(row.price)}</p>
+            <p className="mt-[0.7mm] text-[8.5pt] font-extrabold leading-none">Selling Price ₹ {money(store.price)}</p>
+          </>
+        ) : (
+          <p className="text-[8.5pt] font-extrabold leading-none">MRP ₹ {money(row.price)}</p>
+        )}
         <p className="mt-[0.4mm] text-[4.6pt] leading-none text-black/70">(Incl. of all taxes)</p>
       </div>
 

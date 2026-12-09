@@ -96,7 +96,7 @@ export default function LabelsPage() {
   // QR cache (keyed by sku + pixel size so resizing regenerates)
   const [qrMap, setQrMap] = useState<Record<string, string>>({});
   // retail tag: per-variant EAN + registration month, and the rendered barcodes
-  const [tagInfo, setTagInfo] = useState<Record<string, { ean13: string | null; mfg: string | null }>>({});
+  const [tagInfo, setTagInfo] = useState<Record<string, { ean13: string | null; mfg: string | null; pattern: string | null }>>({});
   const [barMap, setBarMap] = useState<Record<string, string>>({});
   // per-piece unit codes (each physical piece = one unique QR, once it has one)
   const [unitsByVariant, setUnitsByVariant] = useState<Record<string, string[]>>({});
@@ -142,7 +142,7 @@ export default function LabelsPage() {
     let cancelled = false;
     fetch("/api/labels/tags", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : []))
-      .then((list: { variant_sku: string; ean13: string | null; mfg: string | null }[]) => {
+      .then((list: { variant_sku: string; ean13: string | null; mfg: string | null; pattern: string | null }[]) => {
         if (cancelled || !Array.isArray(list)) return;
         setTagInfo(Object.fromEntries(list.map((t) => [t.variant_sku, t])));
       })
