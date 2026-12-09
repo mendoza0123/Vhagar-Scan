@@ -1,8 +1,12 @@
 import Link from "next/link";
 import StaffBadge from "@/components/staff-badge";
 
+// The store POS (NEXT_PUBLIC_STORE_LOCATION set) opens on the PC counter.
+const STORE = !!process.env.NEXT_PUBLIC_STORE_LOCATION;
+
 const TILES = [
-  { href: "/sell", label: "Scan & Sell", emoji: "📷", primary: true, sub: "Scan a tag, build the bill" },
+  ...(STORE ? [{ href: "/counter", label: "Counter", emoji: "🖥️", primary: true, sub: "PC + scanner billing" }] : []),
+  { href: "/sell", label: "Scan & Sell", emoji: "📷", primary: !STORE, sub: STORE ? "Bill from a phone" : "Scan a tag, build the bill" },
   { href: "/find", label: "Find", emoji: "🔎", sub: "Scan a piece — rack or carton?" },
   { href: "/rack", label: "Move pieces", emoji: "➡️", sub: "To rack, display, or back to a carton" },
   { href: "/stock", label: "Live Stock", emoji: "📦", sub: "Inventory by style & size" },
@@ -14,8 +18,8 @@ export default function Home() {
   return (
     <main className="flex min-h-screen flex-col gap-4 p-5">
       <header className="pb-2 pt-6">
-        <h1 className="text-3xl font-bold tracking-tight text-brand">Vhagar POS</h1>
-        <p className="text-sm text-slate-500">Bharat Tex 2026 · scan-to-bill</p>
+        <h1 className="text-3xl font-bold tracking-tight text-brand">{STORE ? "Vhagar Retail Store" : "Vhagar POS"}</h1>
+        <p className="text-sm text-slate-500">{STORE ? "Kalher · store POS" : "Bharat Tex 2026 · scan-to-bill"}</p>
         <div className="pt-2"><StaffBadge /></div>
       </header>
 
