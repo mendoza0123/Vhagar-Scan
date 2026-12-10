@@ -5,6 +5,7 @@ import { billNo, dayFilter } from "@/lib/format";
 import { normalizePhone } from "@/lib/phone";
 import { OFFER_SET } from "@/lib/offers";
 import { STORE_LOCATION, storeInfo } from "@/lib/store-mode";
+import { storeUser } from "@/lib/store-user";
 
 export const dynamic = "force-dynamic";
 
@@ -37,7 +38,13 @@ export async function POST(req: NextRequest) {
   // The store sells flat (store selling price, no offers, gifts or discount) —
   // enforced here, whatever a screen sends.
   const discount = STORE_LOCATION ? 0 : Math.max(0, Number(body?.discount) || 0);
-  const soldBy: string | null = body?.soldBy?.toString().trim() || null;
+  let soldBy: string | null = body?.soldBy?.toString().trim() || null;
+  // the store: whoever is signed in sold it (middleware already required a login)
+  if (STORE_LOCATION) {
+    const u = await storeUser();
+    if (!u) return NextResponse.json({ error: "unauthorized", message: "Signed out — sign in again." }, { status: 401 });
+    soldBy = u.name;
+  }
   const note: string | null = body?.note?.toString().trim() || null;
   const customerName: string | null =
     body?.customer?.name?.toString().trim() || null;

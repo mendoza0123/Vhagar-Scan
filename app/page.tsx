@@ -1,5 +1,10 @@
 import Link from "next/link";
 import StaffBadge from "@/components/staff-badge";
+import StoreFrame from "@/components/store/StoreFrame";
+import StoreHome from "@/components/store/StoreHome";
+import { storeUser } from "@/lib/store-user";
+
+export const dynamic = "force-dynamic";
 
 // The store POS (NEXT_PUBLIC_STORE_LOCATION set) opens on the PC counter.
 const STORE = !!process.env.NEXT_PUBLIC_STORE_LOCATION;
@@ -14,7 +19,12 @@ const TILES = [
   { href: "/admin", label: "Admin & Labels", emoji: "⚙️", sub: "Prices + print QR labels" },
 ];
 
-export default function Home() {
+export default async function Home() {
+  // the store POS opens on its own Home inside the store frame
+  if (STORE) {
+    const u = await storeUser();
+    return <StoreFrame><StoreHome userName={u?.name ?? ""} /></StoreFrame>;
+  }
   return (
     <main className="flex min-h-screen flex-col gap-4 p-5">
       <header className="pb-2 pt-6">

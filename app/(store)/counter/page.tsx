@@ -5,8 +5,7 @@ import Link from "next/link";
 import { money } from "@/lib/format";
 import { normalizePhone } from "@/lib/phone";
 import { OFFER_SET } from "@/lib/offers";
-import { STAFF_KEY } from "@/lib/staff";
-import { useStaffList } from "@/lib/use-staff-list";
+import { PageHeader, useStoreUser } from "@/components/store/StoreShell";
 
 // The store counter: a PC (or tablet) with a handheld scanner. Scanner-first —
 // a scanner types the code and presses Enter, so the scan box is always ready,
@@ -32,7 +31,6 @@ const timeOf = (iso: string) =>
   new Date(iso).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" });
 
 export default function CounterPage() {
-  const staff = useStaffList();
   const [cart, setCart] = useState<Line[]>([]);
   const [query, setQuery] = useState("");
   const [found, setFound] = useState<Found[]>([]);
@@ -40,7 +38,8 @@ export default function CounterPage() {
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [pays, setPays] = useState<Pay[]>(["cash"]);
-  const [soldBy, setSoldBy] = useState("");
+  // the signed-in person is who bills (the server enforces the same)
+  const { name: soldBy } = useStoreUser();
   const [status, setStatus] = useState<"idle" | "charging">("idle");
   const [note, setNote] = useState<{ tone: "ok" | "warn" | "err"; text: string } | null>(null);
   const [done, setDone] = useState<{ id: number; bill_no: string; total: number } | null>(null);
@@ -59,7 +58,6 @@ export default function CounterPage() {
     try {
       const s = JSON.parse(localStorage.getItem(SAVE_KEY) || "null");
       if (s) { setCart(s.cart || []); setName(s.name || ""); setPhone(s.phone || ""); setEmail(s.email || ""); setPays(s.pays?.length ? s.pays : ["cash"]); }
-      setSoldBy(sessionStorage.getItem(STAFF_KEY) || "");
     } catch { /* first visit */ }
     setHydrated(true);
   }, []);
@@ -139,7 +137,7 @@ export default function CounterPage() {
     cart.length === 0 ? "Scan a tag to start"
     : unpriced.length ? `${unpriced.length} item${unpriced.length > 1 ? "s have" : " has"} no store price`
     : short.length ? `${short.length} item${short.length > 1 ? "s are" : " is"} over the store's stock`
-    : !soldBy.trim() ? "Pick who is billing"
+    : !soldBy.trim() ? "Sign in again"
     : !nameOk ? "Enter the customer's name"
     : !phoneOk ? "Enter a valid 10-digit mobile"
     : null;
@@ -219,38 +217,21 @@ export default function CounterPage() {
 
   const noteCls = note?.tone === "ok" ? "border-emerald-200 bg-emerald-50 text-emerald-900"
     : note?.tone === "warn" ? "border-amber-300 bg-amber-50 text-amber-900" : "border-rose-300 bg-rose-50 text-rose-800";
-  const staffOptions = Array.from(new Set([...(soldBy ? [soldBy] : []), ...staff]));
-  const input = "h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-base outline-none focus-visible:border-brand focus-visible:ring-2 focus-visible:ring-brand/30";
+  const input = "h-11 w-full rounded-lg border border-store-line bg-store-panel px-3 text-base outline-none focus-visible:border-store-nomad focus-visible:ring-2 focus-visible:ring-store-nomad/30";
 
   return (
-    <main className="min-h-screen bg-slate-100 text-slate-900">
-      {/* the app shell is phone-width (booth); the counter uses the whole screen */}
-      <style dangerouslySetInnerHTML={{ __html: "body .mx-auto.min-h-full.max-w-md{max-width:none}" }} />
-
-      <header className="flex flex-wrap items-center gap-x-6 gap-y-2 border-b border-slate-200 bg-brand px-4 py-3 text-white">
-        <div className="mr-auto">
-          <p className="text-lg font-bold leading-tight">Vhagar Retail Store · Counter</p>
-          <p className="text-xs text-white/70">Kalher · scan a tag to bill</p>
-        </div>
-        {today && (
-          <p className="text-sm"><span className="text-white/70">Today</span> <b>{today.count}</b> bills · <b className="tabular-nums">{money(today.total)}</b></p>
+    <div>
+      <PageHeader
+        title="Counter"
+        subtitle={`Billing as ${soldBy || "—"} · flat store prices`}
+        actions={today && (
+          <span className="rounded-full border border-store-line bg-store-panel px-3 py-1.5 text-sm">
+            Today <b>{today.count}</b> bills · <b className="tabular-nums">{money(today.total)}</b>
+          </span>
         )}
-        <label className="flex items-center gap-2 text-sm">
-          <span className="text-white/70">Billing</span>
-          <select value={soldBy} onChange={(e) => { setSoldBy(e.target.value); focusScan(); }}
-                  className="h-10 rounded-lg border-0 bg-white/10 px-2 text-sm font-semibold text-white outline-none focus-visible:ring-2 focus-visible:ring-white/60 [&>option]:text-slate-900">
-            <option value="">Pick a name…</option>
-            {staffOptions.map((n) => <option key={n} value={n}>{n}</option>)}
-          </select>
-        </label>
-        <nav className="flex gap-1 text-sm">
-          <Link href="/sales" className="rounded-lg px-3 py-2 hover:bg-white/10">Sales log</Link>
-          <Link href="/stock" className="rounded-lg px-3 py-2 hover:bg-white/10">Stock</Link>
-          <Link href="/" className="rounded-lg px-3 py-2 hover:bg-white/10">Home</Link>
-        </nav>
-      </header>
+      />
 
-      <div className="grid gap-4 p-4 lg:grid-cols-[minmax(0,1fr)_380px]">
+      <div className="grid gap-4 px-4 pb-6 pt-2 lg:grid-cols-[minmax(0,1fr)_380px] lg:px-6">
         {/* ---------- left: scan + the bill ---------- */}
         <section className="min-w-0 space-y-3">
           <form
@@ -268,20 +249,20 @@ export default function CounterPage() {
             <input
               id="scan" ref={scanRef} value={query} onChange={(e) => setQuery(e.target.value)} autoFocus autoComplete="off"
               placeholder="Scan a tag — or type a name / code and pick below"
-              className="h-14 w-full rounded-xl border-2 border-brand bg-white px-4 pr-20 text-lg outline-none focus-visible:ring-4 focus-visible:ring-brand/20"
+              className="h-14 w-full rounded-xl border-2 border-store-nomad bg-store-panel px-4 pr-20 text-lg outline-none focus-visible:ring-4 focus-visible:ring-store-nomad/20"
             />
-            <kbd className="absolute right-3 top-1/2 -translate-y-1/2 rounded border border-slate-300 bg-slate-50 px-1.5 py-0.5 text-xs text-slate-500">F2</kbd>
+            <kbd className="absolute right-3 top-1/2 hidden -translate-y-1/2 rounded lg:inline border border-store-line bg-store-sunken px-1.5 py-0.5 text-xs text-store-muted">F2</kbd>
             {found.length > 0 && (
-              <ul className="absolute z-20 mt-1 max-h-80 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg">
+              <ul className="absolute z-20 mt-1 max-h-80 w-full overflow-y-auto rounded-xl border border-store-line bg-store-panel shadow-lg">
                 {found.map((f) => (
                   <li key={f.variant_sku}>
                     <button type="button" onClick={async () => { setQuery(""); setFound([]); await addCode(f.variant_sku); focusScan(); }}
-                            className="flex min-h-[48px] w-full items-center gap-3 px-4 py-2 text-left hover:bg-slate-50 focus-visible:bg-slate-50 focus-visible:outline-none">
+                            className="flex min-h-[48px] w-full items-center gap-3 px-4 py-2 text-left hover:bg-store-sunken focus-visible:bg-store-sunken focus-visible:outline-none">
                       <span className="min-w-0 flex-1">
                         <span className="block truncate font-medium">{f.name} · {f.size}</span>
-                        <span className="font-mono text-xs text-slate-500">{f.variant_sku}</span>
+                        <span className="font-mono text-xs text-store-muted">{f.variant_sku}</span>
                       </span>
-                      <span className={`text-xs ${f.qty_on_hand > 0 ? "text-slate-500" : "font-semibold text-rose-600"}`}>{f.qty_on_hand} here</span>
+                      <span className={`text-xs ${f.qty_on_hand > 0 ? "text-store-muted" : "font-semibold text-rose-600"}`}>{f.qty_on_hand} here</span>
                       <span className="w-16 text-right font-semibold tabular-nums">{money(f.price)}</span>
                     </button>
                   </li>
@@ -294,9 +275,9 @@ export default function CounterPage() {
             {note && <p className={`rounded-lg border px-3 py-2.5 text-sm font-medium ${noteCls}`}>{note.text}</p>}
           </div>
 
-          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+          <div className="overflow-hidden rounded-xl border border-store-line bg-store-panel">
             <table className="w-full text-sm">
-              <thead className="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
+              <thead className="bg-store-sunken text-left text-xs uppercase tracking-wide text-store-muted">
                 <tr>
                   <th className="px-4 py-3 font-semibold">Item</th>
                   <th className="px-2 py-3 text-right font-semibold">Price</th>
@@ -305,16 +286,16 @@ export default function CounterPage() {
                   <th className="w-12 px-2 py-3"><span className="sr-only">Remove</span></th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-store-line">
                 {cart.length === 0 ? (
-                  <tr><td colSpan={5} className="px-4 py-14 text-center text-slate-400">Scan a tag to start a bill.</td></tr>
+                  <tr><td colSpan={5} className="px-4 py-14 text-center text-store-muted">Scan a tag to start a bill.</td></tr>
                 ) : cart.map((l) => {
                   const over = l.qty > l.stock;
                   return (
                     <tr key={l.sku} className={over ? "bg-rose-50" : ""}>
                       <td className="px-4 py-3">
-                        <p className="font-semibold">{l.name} <span className="font-normal text-slate-500">· {l.size}</span></p>
-                        <p className="font-mono text-xs text-slate-500">{l.sku}</p>
+                        <p className="font-semibold">{l.name} <span className="font-normal text-store-muted">· {l.size}</span></p>
+                        <p className="font-mono text-xs text-store-muted">{l.sku}</p>
                         {over && <p className="text-xs font-semibold text-rose-700">Only {l.stock} in this store</p>}
                         {(l.needs_price || l.price <= 0) && <p className="text-xs font-semibold text-rose-700">No store price — ask the manager</p>}
                       </td>
@@ -322,16 +303,16 @@ export default function CounterPage() {
                       <td className="px-2 py-3">
                         <div className="flex items-center justify-center gap-1">
                           <button onClick={() => setQty(l.sku, l.qty - 1)} aria-label={`One less ${l.name} ${l.size}`}
-                                  className="h-10 w-10 rounded-lg border border-slate-300 text-lg font-bold hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40">−</button>
+                                  className="h-10 w-10 rounded-lg border border-store-line text-lg font-bold hover:bg-store-sunken focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-store-nomad/40">−</button>
                           <span className="w-8 text-center text-base font-semibold tabular-nums">{l.qty}</span>
                           <button onClick={() => setQty(l.sku, l.qty + 1)} aria-label={`One more ${l.name} ${l.size}`}
-                                  className="h-10 w-10 rounded-lg border border-slate-300 text-lg font-bold hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40">+</button>
+                                  className="h-10 w-10 rounded-lg border border-store-line text-lg font-bold hover:bg-store-sunken focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-store-nomad/40">+</button>
                         </div>
                       </td>
                       <td className="px-4 py-3 text-right font-semibold tabular-nums">{money(l.price * l.qty)}</td>
                       <td className="px-2 py-3 text-center">
                         <button onClick={() => setQty(l.sku, 0)} aria-label={`Remove ${l.name} ${l.size}`}
-                                className="h-10 w-10 rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300">✕</button>
+                                className="h-10 w-10 rounded-lg text-store-muted hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300">✕</button>
                       </td>
                     </tr>
                   );
@@ -339,16 +320,16 @@ export default function CounterPage() {
               </tbody>
             </table>
           </div>
-          <p className="text-xs text-slate-500">
-            Flat store prices — no offers or discounts. <kbd className="rounded border border-slate-300 bg-white px-1">F2</kbd> scan box ·{" "}
-            <kbd className="rounded border border-slate-300 bg-white px-1">F9</kbd> charge · <kbd className="rounded border border-slate-300 bg-white px-1">Esc</kbd> close
+          <p className="hidden text-xs text-store-muted lg:block">
+            Flat store prices — no offers or discounts. <kbd className="rounded border border-store-line bg-store-panel px-1">F2</kbd> scan box ·{" "}
+            <kbd className="rounded border border-store-line bg-store-panel px-1">F9</kbd> charge · <kbd className="rounded border border-store-line bg-store-panel px-1">Esc</kbd> close
           </p>
         </section>
 
         {/* ---------- right: customer, payment, total ---------- */}
         <aside className="space-y-3 lg:sticky lg:top-4 lg:self-start">
-          <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
-            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Customer</p>
+          <div className="space-y-3 rounded-xl border border-store-line bg-store-panel p-4">
+            <p className="text-xs font-semibold uppercase tracking-wide text-store-muted">Customer</p>
             <label className="block text-sm">
               <span className="mb-1 block font-medium">Name <span className="text-rose-600">*</span></span>
               <input value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" className={input} />
@@ -359,53 +340,53 @@ export default function CounterPage() {
               {phone.trim() !== "" && !phoneOk && <span className="mt-1 block text-xs font-medium text-amber-700">10 digits, starting 6–9.</span>}
             </label>
             <label className="block text-sm">
-              <span className="mb-1 block font-medium">Email <span className="font-normal text-slate-500">(optional)</span></span>
+              <span className="mb-1 block font-medium">Email <span className="font-normal text-store-muted">(optional)</span></span>
               <input value={email} onChange={(e) => setEmail(e.target.value)} type="email" autoComplete="off" className={input} />
             </label>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Payment <span className="font-normal normal-case">(tap two to split)</span></p>
+          <div className="rounded-xl border border-store-line bg-store-panel p-4">
+            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-store-muted">Payment <span className="font-normal normal-case">(tap two to split)</span></p>
             <div className="grid grid-cols-4 gap-2">
               {PAYS.map((p) => (
                 <button key={p.k} onClick={() => togglePay(p.k)} aria-pressed={pays.includes(p.k)}
-                        className={`h-11 rounded-lg border text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 ${pays.includes(p.k) ? "border-brand bg-brand text-white" : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"}`}>
+                        className={`h-11 rounded-lg border text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-store-nomad/40 ${pays.includes(p.k) ? "border-store-nomad bg-store-nomad text-white" : "border-store-line bg-store-panel text-store-ink hover:bg-store-sunken"}`}>
                   {p.label}
                 </button>
               ))}
             </div>
           </div>
 
-          <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
-            <div className="flex justify-between text-sm text-slate-600"><span>Pieces</span><span className="tabular-nums">{pieces}</span></div>
+          <div className="space-y-3 rounded-xl border border-store-line bg-store-panel p-4">
+            <div className="flex justify-between text-sm text-store-muted"><span>Pieces</span><span className="tabular-nums">{pieces}</span></div>
             <div className="flex items-baseline justify-between">
-              <span className="text-sm font-semibold uppercase tracking-wide text-slate-500">Total</span>
+              <span className="text-sm font-semibold uppercase tracking-wide text-store-muted">Total</span>
               <span className="text-4xl font-bold tabular-nums">{money(total)}</span>
             </div>
             <button onClick={charge} disabled={!canCharge}
-                    className="h-14 w-full rounded-xl bg-brand text-lg font-bold text-white shadow-sm hover:opacity-95 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand/30 disabled:cursor-not-allowed disabled:opacity-50">
+                    className="h-14 w-full rounded-xl bg-store-nomad text-lg font-bold text-white shadow-sm hover:opacity-95 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-store-nomad/30 disabled:cursor-not-allowed disabled:opacity-50">
               {status === "charging" ? "Charging…" : blocker ?? <>Charge {money(total)} <span className="text-sm font-medium opacity-80">(F9)</span></>}
             </button>
             {cart.length > 0 && (
               <button onClick={() => { if (confirm("Clear this bill?")) clearBill(); }}
-                      className="h-10 w-full rounded-lg text-sm font-medium text-slate-500 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-300">
+                      className="h-10 w-full rounded-lg text-sm font-medium text-store-muted hover:bg-store-sunken focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-store-line">
                 Clear bill
               </button>
             )}
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white">
-            <p className="border-b border-slate-100 px-4 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-500">Today&apos;s bills</p>
+          <div className="rounded-xl border border-store-line bg-store-panel">
+            <p className="border-b border-store-line px-4 py-2.5 text-xs font-semibold uppercase tracking-wide text-store-muted">Today&apos;s bills</p>
             {recent.length === 0 ? (
-              <p className="px-4 py-4 text-sm text-slate-400">No bills yet today.</p>
+              <p className="px-4 py-4 text-sm text-store-muted">No bills yet today.</p>
             ) : (
-              <ul className="divide-y divide-slate-100">
+              <ul className="divide-y divide-store-line">
                 {recent.map((r) => (
                   <li key={r.id}>
-                    <Link href={`/sale/${r.id}`} className="flex min-h-[44px] items-center gap-3 px-4 py-2 text-sm hover:bg-slate-50">
-                      <span className="font-mono text-xs text-slate-500">{r.bill_no}</span>
+                    <Link href={`/sale/${r.id}`} className="flex min-h-[44px] items-center gap-3 px-4 py-2 text-sm hover:bg-store-sunken">
+                      <span className="font-mono text-xs text-store-muted">{r.bill_no}</span>
                       <span className="min-w-0 flex-1 truncate">{r.customer_name || "—"}</span>
-                      <span className="text-xs text-slate-400">{timeOf(r.created_at)}</span>
+                      <span className="text-xs text-store-muted">{timeOf(r.created_at)}</span>
                       <span className="w-16 text-right font-semibold tabular-nums">{money(r.total)}</span>
                     </Link>
                   </li>
@@ -419,23 +400,23 @@ export default function CounterPage() {
       {/* ---------- the bill went through ---------- */}
       {done && (
         <div role="dialog" aria-modal="true" aria-labelledby="done-title" className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-sm rounded-2xl bg-white p-6 text-center shadow-xl">
+          <div className="w-full max-w-sm rounded-2xl bg-store-panel p-6 text-center shadow-xl">
             <p id="done-title" className="text-sm font-semibold uppercase tracking-wide text-emerald-700">Bill done</p>
             <p className="mt-1 font-mono text-lg font-bold">{done.bill_no}</p>
             <p className="mt-2 text-4xl font-bold tabular-nums">{money(done.total)}</p>
             <div className="mt-6 grid grid-cols-2 gap-2">
-              <Link href={`/sale/${done.id}`} className="flex h-12 items-center justify-center rounded-xl border border-slate-300 font-semibold hover:bg-slate-50">
+              <Link href={`/sale/${done.id}`} className="flex h-12 items-center justify-center rounded-xl border border-store-line font-semibold hover:bg-store-sunken">
                 Open bill
               </Link>
               <button autoFocus onClick={() => { setDone(null); focusScan(); }}
-                      className="h-12 rounded-xl bg-brand font-semibold text-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand/30">
+                      className="h-12 rounded-xl bg-store-nomad font-semibold text-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-store-nomad/30">
                 Next bill ↵
               </button>
             </div>
-            <p className="mt-3 text-xs text-slate-500">Open bill to print, download the PDF or WhatsApp it.</p>
+            <p className="mt-3 text-xs text-store-muted">Open bill to print, download the PDF or WhatsApp it.</p>
           </div>
         </div>
       )}
-    </main>
+    </div>
   );
 }

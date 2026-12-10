@@ -41,3 +41,7 @@ body {
   .print-area { position: absolute; inset: 0; margin: 0; padding: 0; max-width: none; }
   .no-print { display: none !important; }
 }
+
+/* ---------- store ERP (storepos) motion — used with Tailwind's motion-safe: ---------- */
+@keyframes rise { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+@keyframes glow { from { opacity: .55; transform: scale(.92); } to { opacity: 1; transform: scale(1.08); } }

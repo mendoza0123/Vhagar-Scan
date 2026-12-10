@@ -1,0 +1,12 @@
+{
+  "name": "Vhagar Store",
+  "short_name": "Vhagar Store",
+  "description": "Vhagar Retail Store — counter and back office",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#22322A",
+  "theme_color": "#22322A",
+  "icons": [
+    { "src": "/brand/lockup-stone.png", "sizes": "1280x1280", "type": "image/png", "purpose": "any" }
+  ]
+}
