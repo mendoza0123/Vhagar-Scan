@@ -19,7 +19,16 @@ const NOTICE: Record<string, { tone: "wait" | "stop"; text: string }> = {
   Configuration: { tone: "stop", text: "Sign-in isn't set up on this site yet. Tell the admin (Google sign-in settings are missing)." },
 };
 
-const safeNext = (n?: string) => (n && n.startsWith("/") && !n.startsWith("//") && !n.startsWith("/login") ? n : "/");
+// Only a path on this site: browsers read "\" as "/", so "/\evil.com" would leave the site.
+const safeNext = (n?: string) => {
+  if (!n || !n.startsWith("/") || n.startsWith("//") || /[\\\x00-\x1f]/.test(n) || n.startsWith("/login")) return "/";
+  try {
+    const u = new URL(n, "http://x.invalid");
+    return u.origin === "http://x.invalid" ? u.pathname + u.search + u.hash : "/";
+  } catch {
+    return "/";
+  }
+};
 
 export default async function LoginPage({ searchParams }: { searchParams: { error?: string; next?: string } }) {
   if (!STORE_LOCATION) redirect("/");
