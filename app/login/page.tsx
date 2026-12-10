@@ -24,7 +24,10 @@ const safeNext = (n?: string) => {
   if (!n || !n.startsWith("/") || n.startsWith("//") || /[\\\x00-\x1f]/.test(n) || n.startsWith("/login")) return "/";
   try {
     const u = new URL(n, "http://x.invalid");
-    return u.origin === "http://x.invalid" ? u.pathname + u.search + u.hash : "/";
+    const out = u.pathname + u.search + u.hash;
+    // check the normalised result too: "/.//evil.com" becomes "//evil.com"
+    if (u.origin !== "http://x.invalid" || out.startsWith("//") || out.startsWith("/\\") || out.startsWith("/login")) return "/";
+    return out;
   } catch {
     return "/";
   }
