@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import dynamic from "next/dynamic";
+import { Camera, X, Printer } from "lucide-react";
 import { money } from "@/lib/format";
 import { normalizePhone } from "@/lib/phone";
 import { OFFER_SET } from "@/lib/offers";
@@ -24,6 +26,9 @@ const PAYS: { k: Pay; label: string }[] = [
   { k: "cash", label: "Cash" }, { k: "upi", label: "UPI" }, { k: "card", label: "Card" }, { k: "other", label: "Other" },
 ];
 const SAVE_KEY = "vhagar.counter.v1"; // the bill in progress survives a refresh or a dead hotspot
+// phone/tablet camera (same scanner as the sell screen); client-only
+const Scanner = dynamic(() => import("@/app/sell/Scanner"), { ssr: false });
+const REARM_GAP_MS = 800; // a tag must leave the frame this long before it counts again
 
 const isField = (t: EventTarget | null) =>
   t instanceof HTMLElement && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
@@ -47,6 +52,12 @@ export default function CounterPage() {
   const [today, setToday] = useState<{ count: number; total: number } | null>(null);
   const [hydrated, setHydrated] = useState(false);
   const scanRef = useRef<HTMLInputElement>(null);
+  const [camOpen, setCamOpen] = useState(false);
+  // one-time key for the bill in progress: a retry (double tap, lost signal,
+  // even after a refresh) sends the same key, so the server never bills twice.
+  // Cleared only when the bill goes through or is emptied.
+  const [ckey, setCkey] = useState<string | null>(null);
+  const camSeen = useRef<Map<string, { lastSeen: number; armed: boolean }>>(new Map());
   const cartRef = useRef<Line[]>([]);
   cartRef.current = cart;
 
@@ -57,14 +68,16 @@ export default function CounterPage() {
   useEffect(() => {
     try {
       const s = JSON.parse(localStorage.getItem(SAVE_KEY) || "null");
-      if (s) { setCart(s.cart || []); setName(s.name || ""); setPhone(s.phone || ""); setEmail(s.email || ""); setPays(s.pays?.length ? s.pays : ["cash"]); }
+      if (s) { setCart(s.cart || []); setName(s.name || ""); setPhone(s.phone || ""); setEmail(s.email || ""); setPays(s.pays?.length ? s.pays : ["cash"]); setCkey(s.ckey || null); }
     } catch { /* first visit */ }
     setHydrated(true);
   }, []);
   useEffect(() => {
     if (!hydrated) return;
-    try { localStorage.setItem(SAVE_KEY, JSON.stringify({ cart, name, phone, email, pays })); } catch { /* full */ }
-  }, [cart, name, phone, email, pays, hydrated]);
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify({ cart, name, phone, email, pays, ckey })); } catch { /* full */ }
+  }, [cart, name, phone, email, pays, ckey, hydrated]);
+  // an emptied bill is a new bill
+  useEffect(() => { if (hydrated && cart.length === 0) setCkey(null); }, [cart.length, hydrated]);
 
   const loadRecent = useCallback(() => {
     fetch("/api/sales?date=today", { cache: "no-store" })
@@ -113,6 +126,24 @@ export default function CounterPage() {
     }
   }, []);
 
+  // ---- camera: the camera reads the same tag ~10×/s, so a tag counts once per
+  // time it is shown (it must leave the frame for REARM_GAP_MS to count again) ----
+  const onCamScan = useCallback((text: string) => {
+    const code = text.trim();
+    if (!code) return;
+    const now = Date.now();
+    const st = camSeen.current.get(code) || { lastSeen: 0, armed: true };
+    if (now - st.lastSeen > REARM_GAP_MS) st.armed = true;
+    st.lastSeen = now;
+    const fire = st.armed;
+    st.armed = false;
+    camSeen.current.set(code, st);
+    if (fire) {
+      navigator.vibrate?.(40);
+      void addCode(code);
+    }
+  }, [addCode]);
+
   // ---- search as you type (a scanner's burst ends in Enter before this fires) ----
   useEffect(() => {
     const s = query.trim();
@@ -159,11 +190,18 @@ export default function CounterPage() {
     if (!canCharge) return;
     setStatus("charging");
     setNote(null);
+    const key = ckey ?? (crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`);
+    if (!ckey) {
+      setCkey(key);
+      // saved before the request leaves, so a refresh mid-request still retries with it
+      try { localStorage.setItem(SAVE_KEY, JSON.stringify({ cart, name, phone, email, pays, ckey: key })); } catch { /* full */ }
+    }
     try {
       const res = await fetch("/api/sales", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          checkoutId: key,
           offerSet: OFFER_SET,
           items: cart.map((l) => ({ sku: l.sku, qty: l.qty, price: l.price, src: "rack", units: l.units })),
           discount: 0, offer: null, freebie: null,
@@ -175,11 +213,14 @@ export default function CounterPage() {
       });
       const d = await res.json().catch(() => ({}));
       if (res.status === 201) {
-        setDone({ id: d.id, bill_no: d.bill_no, total });
-        setCart([]); setName(""); setPhone(""); setEmail(""); setPays(["cash"]);
+        // a replay = the first try had already gone through: show THAT bill
+        setDone({ id: d.id, bill_no: d.bill_no ?? `Bill #${d.id}`, total: d.total ?? total });
+        setCart([]); setName(""); setPhone(""); setEmail(""); setPays(["cash"]); setCkey(null);
+        if (d.replay) say("ok", "That bill had already gone through — it was not charged twice.");
         loadRecent();
         return;
       }
+      if (res.status === 409 && d.error === "in_progress") { say("warn", d.message); return; }
       if (res.status === 409 && d.error === "oversell") {
         const by = new Map<string, number>((d.stock || []).map((r: any) => [r.variant_sku, r.qty_on_hand]));
         setCart((prev) => prev.map((l) => ({ ...l, stock: by.get(l.sku) ?? l.stock })));
@@ -189,8 +230,8 @@ export default function CounterPage() {
       if (res.status === 409 && d.error === "stale_offers") { say("err", "The app was updated — reload the page, then charge again. The bill is kept."); return; }
       say("err", d.message || "Could not complete the sale — please try again.");
     } catch {
-      // checkout isn't retry-safe yet: look before charging twice
-      say("err", "No signal — the bill may or may not have gone through. Check Today's bills on the right before charging again.");
+      // retry-safe: the same key goes again, so a bill that did go through comes back instead of a second one
+      say("err", "No signal — the bill is kept. Press Charge again when the signal is back; it can't be billed twice.");
       loadRecent();
     } finally {
       setStatus("idle");
@@ -252,6 +293,12 @@ export default function CounterPage() {
               className="h-14 w-full rounded-xl border-2 border-store-nomad bg-store-panel px-4 pr-20 text-lg outline-none focus-visible:ring-4 focus-visible:ring-store-nomad/20"
             />
             <kbd className="absolute right-3 top-1/2 hidden -translate-y-1/2 rounded lg:inline border border-store-line bg-store-sunken px-1.5 py-0.5 text-xs text-store-muted">F2</kbd>
+            <button
+              type="button" onClick={() => setCamOpen(true)} aria-label="Scan with the camera"
+              className="absolute right-2 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-lg bg-store-nomad text-white lg:hidden focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-store-nomad/30"
+            >
+              <Camera className="h-5 w-5" aria-hidden />
+            </button>
             {found.length > 0 && (
               <ul className="absolute z-20 mt-1 max-h-80 w-full overflow-y-auto rounded-xl border border-store-line bg-store-panel shadow-lg">
                 {found.map((f) => (
@@ -405,6 +452,10 @@ export default function CounterPage() {
             <p className="mt-1 font-mono text-lg font-bold">{done.bill_no}</p>
             <p className="mt-2 text-4xl font-bold tabular-nums">{money(done.total)}</p>
             <div className="mt-6 grid grid-cols-2 gap-2">
+              <a href={`/sale/${done.id}/receipt?print=1`} target="_blank" rel="noopener"
+                 className="col-span-2 flex h-12 items-center justify-center gap-2 rounded-xl border-2 border-store-nomad font-semibold text-store-nomad hover:bg-store-sunken">
+                <Printer className="h-5 w-5" aria-hidden /> Print receipt
+              </a>
               <Link href={`/sale/${done.id}`} className="flex h-12 items-center justify-center rounded-xl border border-store-line font-semibold hover:bg-store-sunken">
                 Open bill
               </Link>
@@ -413,7 +464,32 @@ export default function CounterPage() {
                 Next bill ↵
               </button>
             </div>
-            <p className="mt-3 text-xs text-store-muted">Open bill to print, download the PDF or WhatsApp it.</p>
+            <p className="mt-3 text-xs text-store-muted">Open bill for the A4 PDF or to WhatsApp it.</p>
+          </div>
+        </div>
+      )}
+
+      {/* ---------- camera scan (phones / tablets) ---------- */}
+      {camOpen && (
+        <div role="dialog" aria-modal="true" aria-label="Scan with the camera"
+             className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 sm:items-center sm:p-4">
+          <div className="w-full max-w-md rounded-t-3xl bg-store-panel p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:rounded-3xl">
+            <div className="mb-3 flex items-center justify-between">
+              <p className="font-semibold">Scan tags</p>
+              <button onClick={() => setCamOpen(false)} aria-label="Close the camera"
+                      className="flex h-11 w-11 items-center justify-center rounded-full hover:bg-store-sunken">
+                <X className="h-5 w-5" aria-hidden />
+              </button>
+            </div>
+            <Scanner onScan={onCamScan} />
+            <p aria-live="polite" className={`mt-3 min-h-[1.5rem] text-center text-sm font-medium ${
+              note?.tone === "err" ? "text-store-garnet" : note?.tone === "warn" ? "text-amber-700" : "text-store-ok"}`}>
+              {note?.text ?? ""}
+            </p>
+            <button onClick={() => setCamOpen(false)}
+                    className="mt-2 h-12 w-full rounded-xl bg-store-nomad font-semibold text-white">
+              Done · {cart.reduce((n, l) => n + l.qty, 0)} pc{cart.reduce((n, l) => n + l.qty, 0) === 1 ? "" : "s"} in the bill
+            </button>
           </div>
         </div>
       )}

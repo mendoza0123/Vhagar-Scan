@@ -126,9 +126,83 @@ export async function POST(req: NextRequest) {
   // practise mid-exhibition without polluting takings.
   const isTest = items.every((i) => i.sku.startsWith("VH-TEST"));
 
+  // One-time key per bill from the counter: a double tap or a retry after the
+  // signal drops gets the SAME bill back instead of a second one (v28).
+  const checkoutId: string | null =
+    typeof body?.checkoutId === "string" && /^[A-Za-z0-9-]{8,64}$/.test(body.checkoutId) ? body.checkoutId : null;
+
   // ---- atomic checkout ----
   try {
     const payload = JSON.stringify(items);
+    // after the sale: bill number, box index, stickers, bill details (all best effort)
+    const finish = async (id: number) => {
+      // nextval, not a row count — two counters billing at once must never be
+      // handed the same number. Keeps the real series gapless despite test bills.
+      // The store has its own series (VRS-0001…), apart from the booth's VH-2026-…
+      let bill_no: string;
+      if (STORE_LOCATION && !isTest) {
+        const [{ no }] = await sql`SELECT next_bill_no(${STORE_LOCATION}) AS no`;
+        bill_no = no;
+      } else {
+        const [{ n }] = await sql`
+          SELECT nextval(${isTest ? "sales_test_seq" : "sales_bill_seq"}::regclass)::int AS n`;
+        bill_no = isTest
+          ? `VH-2026-Test${String(n).padStart(2, "0")}`
+          : `VH-2026-${String(n).padStart(4, "0")}`;
+      }
+
+      // Deduct the sold pieces from the index STAFF SAID they came from (rack /
+      // carton / display). Best-effort: a failure here never blocks the sale;
+      // qty_on_hand was already handled atomically above.
+      // One statement, not two: on the HTTP driver a separate UPDATE could fail
+      // after the deduct landed, and then a void could never give the piece back.
+      // ponytail: a 'display' pick with nothing indexed in the Display box
+      // deducts nothing. Left as-is — guessing a carton instead would make THAT
+      // box wrong, and the index only ever under-claims, never oversells.
+      try {
+        // the box index (cartons / booth rack / display) is the warehouse's; the store has none
+        if (!STORE_LOCATION) await sql`UPDATE sales SET loc_taken = cartons_consume_src(${payload}::jsonb) WHERE id = ${id}`;
+      } catch {
+        /* location index is a locator; the sale itself already succeeded */
+      }
+
+      // Retire the unique stickers that were scanned, so a tee's QR carries its
+      // own history instead of only moving the style+size total.
+      if (unitCodes.length) {
+        try {
+          await sql`SELECT mark_units_sold(${unitCodes}::text[], ${id})`;
+        } catch {
+          /* same: a locator, never a reason to lose the bill */
+        }
+      }
+
+      // Stamp a human-friendly bill number + address (delivery_method) — best
+      // effort; both are derivable/optional so a failure here never blocks the sale.
+      try {
+        await sql`UPDATE sales SET bill_no = ${bill_no}, delivery_method = ${address}, channel = ${channel}, freebie = ${freebie}, offer = ${offer}, customer_email = ${customerEmail}, is_test = ${isTest} WHERE id = ${id}`;
+      } catch {
+        /* ignore — bill_no is derivable from id at read time */
+      }
+
+      return NextResponse.json({ id, bill_no }, { status: 201 });
+    };
+
+    // until v28 is in the database the function doesn't exist (42883): bill the
+    // old way — nothing was written by the failed call, so this is safe
+    const r = checkoutId
+      ? await sql`
+        SELECT out_id, out_replay FROM process_sale_once(${checkoutId}, ${STORE_LOCATION ?? null}, ${payload}::jsonb, NULL,
+          ${discount}, ${customerName}, ${customerPhone}, ${paymentMethod}, ${soldBy}, ${note})`
+          .then((rows: any[]) => rows[0])
+          .catch((e: any) => { if (e?.code === "42883") return null; throw e; })
+      : null;
+    if (r) {
+      if (r.out_replay) {
+        const [s] = await sql`SELECT bill_no, total::float8 AS total FROM sales WHERE id = ${r.out_id}`;
+        return NextResponse.json({ id: Number(r.out_id), bill_no: s?.bill_no ?? null, total: s?.total ?? null, replay: true }, { status: 201 });
+      }
+      return await finish(Number(r.out_id));
+    }
     // the store sells ITS stock (process_sale_at books the sale + stock + ledger there)
     const rows = STORE_LOCATION
       ? await sql`
@@ -145,61 +219,17 @@ export async function POST(req: NextRequest) {
         ${soldBy},
         ${note}
       ) AS id`;
-    const id = Number(rows[0].id);
-    // nextval, not a row count — two counters billing at once must never be
-    // handed the same number. Keeps the real series gapless despite test bills.
-    // The store has its own series (VRS-0001…), apart from the booth's VH-2026-…
-    let bill_no: string;
-    if (STORE_LOCATION && !isTest) {
-      const [{ no }] = await sql`SELECT next_bill_no(${STORE_LOCATION}) AS no`;
-      bill_no = no;
-    } else {
-      const [{ n }] = await sql`
-        SELECT nextval(${isTest ? "sales_test_seq" : "sales_bill_seq"}::regclass)::int AS n`;
-      bill_no = isTest
-        ? `VH-2026-Test${String(n).padStart(2, "0")}`
-        : `VH-2026-${String(n).padStart(4, "0")}`;
-    }
-
-    // Deduct the sold pieces from the index STAFF SAID they came from (rack /
-    // carton / display). Best-effort: a failure here never blocks the sale;
-    // qty_on_hand was already handled atomically above.
-    // One statement, not two: on the HTTP driver a separate UPDATE could fail
-    // after the deduct landed, and then a void could never give the piece back.
-    // ponytail: a 'display' pick with nothing indexed in the Display box
-    // deducts nothing. Left as-is — guessing a carton instead would make THAT
-    // box wrong, and the index only ever under-claims, never oversells.
-    try {
-      // the box index (cartons / booth rack / display) is the warehouse's; the store has none
-      if (!STORE_LOCATION) await sql`UPDATE sales SET loc_taken = cartons_consume_src(${payload}::jsonb) WHERE id = ${id}`;
-    } catch {
-      /* location index is a locator; the sale itself already succeeded */
-    }
-
-    // Retire the unique stickers that were scanned, so a tee's QR carries its
-    // own history instead of only moving the style+size total.
-    if (unitCodes.length) {
-      try {
-        await sql`SELECT mark_units_sold(${unitCodes}::text[], ${id})`;
-      } catch {
-        /* same: a locator, never a reason to lose the bill */
-      }
-    }
-
-    // Stamp a human-friendly bill number + address (delivery_method) — best
-    // effort; both are derivable/optional so a failure here never blocks the sale.
-    try {
-      await sql`UPDATE sales SET bill_no = ${bill_no}, delivery_method = ${address}, channel = ${channel}, freebie = ${freebie}, offer = ${offer}, customer_email = ${customerEmail}, is_test = ${isTest} WHERE id = ${id}`;
-    } catch {
-      /* ignore — bill_no is derivable from id at read time */
-    }
-
-    return NextResponse.json({ id, bill_no }, { status: 201 });
+    return await finish(Number(rows[0].id));
   } catch (err: any) {
     // 23514 = check_violation → qty_on_hand would go negative (oversell).
     const code = err?.code;
     const msg: string = err?.message || "";
     const isOversell = code === "23514" || /qty_on_hand|check constraint/i.test(msg);
+
+    if (code === "55P03")
+      return NextResponse.json(
+        { error: "in_progress", message: "That bill is still going through — wait a moment, then press Charge again." },
+        { status: 409 });
 
     if (isOversell) {
       // Return current stock for the cart so the client can show exactly

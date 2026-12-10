@@ -467,6 +467,7 @@ export default async function BillPage({ params }: { params: { id: string } }) {
           isStore={store}
           canVoid={canVoid}
           lockSoldBy={storeApp}
+          receiptHref={storeApp ? `/sale/${sale.id}/receipt` : undefined}
         />
       </div>
     </main>

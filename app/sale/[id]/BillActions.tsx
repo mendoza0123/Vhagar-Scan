@@ -44,6 +44,7 @@ type Props = {
   isStore?: boolean; // a store bill: no gifts to edit
   canVoid?: boolean; // store POS: managers only (the API enforces it too)
   lockSoldBy?: boolean; // store POS: sold-by is the signed-in seller, not editable
+  receiptHref?: string; // store POS: the 3-inch thermal receipt
 };
 
 const PM_LABEL: Record<string, string> = { cash: "Cash", card: "Card", upi: "UPI", other: "Other" };
@@ -260,6 +261,9 @@ export default function BillActions(p: Props) {
           {busy === "pdf" ? "Preparing…" : "📤 Share PDF"}
         </button>
         <button onClick={() => window.print()} className="btn btn-ghost">🖨 Print</button>
+        {p.receiptHref && (
+          <Link href={p.receiptHref} className="btn btn-ghost col-span-2 text-center">🧾 3-inch receipt</Link>
+        )}
         {p.status === "completed" && (
           <>
             <button onClick={() => setEditing(true)} className="btn btn-ghost">✎ Edit</button>
