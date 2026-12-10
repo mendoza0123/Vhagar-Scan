@@ -56,8 +56,11 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         const email = String(creds?.email ?? "").trim().toLowerCase();
         const password = String(creds?.password ?? "");
         if (!email || !password || password.length > 200) return null;
-        // (no address → no per-address limit, or everyone would share one bucket)
-        const ip = request?.headers?.get("x-forwarded-for")?.split(",")[0]?.trim() || "";
+        // the client address as Vercel sets it (x-real-ip; Vercel overwrites these headers,
+        // so a client can't choose its own). No address → no per-address limit, or
+        // everyone would share one bucket.
+        const h = request?.headers;
+        const ip = (h?.get("x-real-ip") || h?.get("x-forwarded-for")?.split(",")[0] || "").trim();
         const pair = "p:" + email + "|" + ip;
         if (tooMany(pair, MAX_PAIR) || tooMany("e:" + email, MAX_PER_EMAIL) || (ip && tooMany("i:" + ip, MAX_PER_IP))) {
           console.warn("[store-login] too many tries, refused for now:", masked(email));
