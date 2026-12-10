@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@neondatabase/serverless": "^0.9.5",
+    "bcryptjs": "^3.0.3",
     "html2pdf.js": "^0.10.2",
     "html5-qrcode": "^2.3.8",
     "jsbarcode": "^3.12.3",

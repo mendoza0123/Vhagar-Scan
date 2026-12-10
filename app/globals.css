@@ -45,3 +45,9 @@ body {
 /* ---------- store ERP (storepos) motion — used with Tailwind's motion-safe: ---------- */
 @keyframes rise { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
 @keyframes glow { from { opacity: .55; transform: scale(.92); } to { opacity: 1; transform: scale(1.08); } }
+/* login rail: the light that sweeps a piece as it turns; the film grain's jitter */
+@keyframes sheen { from { transform: translateX(0) skewX(-12deg); opacity: 1; } to { transform: translateX(260%) skewX(-12deg); opacity: 0; } }
+@keyframes grain {
+  0% { transform: translate(0, 0); } 20% { transform: translate(-12px, 8px); } 40% { transform: translate(9px, -14px); }
+  60% { transform: translate(-6px, 15px); } 80% { transform: translate(14px, 5px); } 100% { transform: translate(0, 0); }
+}
