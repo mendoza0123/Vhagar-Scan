@@ -15,6 +15,9 @@ export const hasStoreRole = (roles: string[] | null | undefined) =>
 // password was reset, if they signed in with it — is signed out within this time,
 // not at the end of the 14-hour session. (STAFF_RECHECK_SECONDS only for tests.)
 const RECHECK_SECONDS = Math.min(600, Math.max(5, Number(process.env.STAFF_RECHECK_SECONDS) || 120));
+// If the staff list can't be read, a session rides it out for at most this long
+// after its last good check — then it is signed out.
+const OUTAGE_GRACE_SECONDS = 10 * 60;
 
 type StaffRow = { name: string | null; role: string; roles: string[] | null; active: boolean; password_hash: string | null };
 async function staffRow(email: string): Promise<StaffRow | null> {
@@ -49,9 +52,11 @@ export const authConfig = {
         try {
           r = await staffRow(String(token.email));
         } catch {
-          // a database blip mustn't sign the counter out mid-shift: keep the
-          // session and try again on the next request (a sign-in still needs the DB)
+          // a database blip mustn't sign the counter out mid-shift: keep the session
+          // and try again next request — but only for OUTAGE_GRACE_SECONDS after the
+          // last good check (a fresh sign-in always needs the staff list)
           if (user) throw new Error("staff list unavailable");
+          if (!t.chk || now - t.chk > OUTAGE_GRACE_SECONDS) return null;
           return token;
         }
         const roles = r ? (r.roles?.length ? r.roles : [r.role]) : [];
