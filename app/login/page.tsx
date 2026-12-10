@@ -23,6 +23,7 @@ const NOTICE: Record<string, { tone: "wait" | "stop"; text: string }> = {
   AccessDenied: { tone: "stop", text: "Sign-in was refused. If you're new, ask the store manager to approve your account." },
   Configuration: { tone: "stop", text: "Sign-in isn't set up on this site yet. Tell the admin (Google sign-in settings are missing)." },
 };
+NOTICE.too_many = { tone: "stop", text: "Too many wrong tries for this account. Wait 15 minutes and try again — or ask the store manager to reset your password." };
 NOTICE.CredentialsSignin = NOTICE.bad_password;
 
 // Only a path on this site: browsers read "\" as "/", so "/\evil.com" would leave the site.
@@ -57,7 +58,7 @@ export default async function LoginPage({ searchParams }: { searchParams: { erro
     } catch (e) {
       // a wrong password comes back as an AuthError; success is a redirect, which must go through
       if (e instanceof AuthError) {
-        const why = e.type === "CredentialsSignin" ? "bad_password" : "AccessDenied";
+        const why = e.type !== "CredentialsSignin" ? "AccessDenied" : (e as { code?: string }).code === "too_many" ? "too_many" : "bad_password";
         redirect(`/login?error=${why}${next !== "/" ? `&next=${encodeURIComponent(next)}` : ""}`);
       }
       throw e;
