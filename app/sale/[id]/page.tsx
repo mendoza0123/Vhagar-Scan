@@ -4,6 +4,10 @@ import { unstable_noStore as noStore } from "next/cache";
 import { sql } from "@/lib/db";
 import { money, billNo as deriveBillNo, billDateTime } from "@/lib/format";
 import BillActions from "./BillActions";
+import { STORE_LOCATION } from "@/lib/store-mode";
+import { storeUser, isManager } from "@/lib/store-user";
+
+const STORE_LOC = STORE_LOCATION ?? null;
 import FreebieThumb from "./FreebieThumb";
 
 // Freebies given at the booth, shown on the bill as complimentary line items.
@@ -76,7 +80,9 @@ async function getSale(id: number) {
            s.customer_email, s.delivery_method, s.freebie, s.offer, s.note, s.sold_by, s.status, s.created_at,
            l.kind AS loc_kind, l.address AS loc_address, l.bill_hours, l.bill_terms
     FROM sales s LEFT JOIN locations l ON l.code = s.location
-    WHERE s.id = ${id}`;
+    WHERE s.id = ${id}
+      -- store POS: only this store's bills (booth bills hold other customers' details)
+      AND (${STORE_LOC}::text IS NULL OR s.location = ${STORE_LOC}::text)`;
   if (rows.length === 0) return null;
   const sale = rows[0] as any;
   // The photo is joined live (not snapshotted) so a later/better product shot
@@ -110,6 +116,9 @@ export default async function BillPage({ params }: { params: { id: string } }) {
 
   const sale = await getSale(id);
   if (!sale) notFound();
+  // store POS: voids are for managers; sold-by stays the signed-in seller
+  const storeApp = !!STORE_LOC;
+  const canVoid = !storeApp || isManager(await storeUser());
 
   const billNo = sale.bill_no ?? deriveBillNo(sale.id);
   // A sale at a store prints the store bill: HSN column, the store's address and
@@ -456,6 +465,8 @@ export default async function BillPage({ params }: { params: { id: string } }) {
           freebie={sale.freebie}
           soldBy={sale.sold_by}
           isStore={store}
+          canVoid={canVoid}
+          lockSoldBy={storeApp}
         />
       </div>
     </main>

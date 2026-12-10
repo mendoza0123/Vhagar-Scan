@@ -1,6 +1,6 @@
 import NextAuth from "next-auth";
 import Google from "next-auth/providers/google";
-import { authConfig, STORE_ROLES } from "./auth.config";
+import { authConfig, hasStoreRole } from "./auth.config";
 import { sql } from "@/lib/db";
 
 // Store POS: Google sign-in, APPROVAL-GATED on the same staff list as the IMS
@@ -8,9 +8,6 @@ import { sql } from "@/lib/db";
 // away; an admin approves them and gives a store role in IMS → Admin → Users.
 // Store roles: store_manager, cashier (admins always get in).
 // Env: AUTH_SECRET, AUTH_GOOGLE_ID, AUTH_GOOGLE_SECRET (optional ALLOWED_EMAIL_DOMAIN).
-const hasStoreRole = (roles: string[] | null | undefined) =>
-  (roles ?? []).some((r) => (STORE_ROLES as readonly string[]).includes(r));
-
 export const { handlers, auth, signIn, signOut } = NextAuth({
   ...authConfig,
   providers: [Google],
@@ -43,16 +40,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       if (!hasStoreRole(u.roles?.length ? u.roles : [u.role])) return "/login?error=no_store";
       return true;
     },
-    jwt: async ({ token, user }) => {
-      // Google carries no role: read it (and the staff name) from ims_users once.
-      if (user && token.email) {
-        const rows = (await sql`SELECT name, role, roles FROM ims_users WHERE email = ${String(token.email).toLowerCase()}`) as any[];
-        const r = rows[0];
-        (token as any).role = r?.role ?? "cashier";
-        (token as any).roles = r?.roles?.length ? r.roles : [(token as any).role];
-        if (r?.name) token.name = r.name;
-      }
-      return token;
-    },
+    // jwt + session come from auth.config.ts (shared with the middleware): they
+    // read role/name from ims_users and re-check the person every 2 minutes.
   },
 });

@@ -42,6 +42,8 @@ type Props = {
   freebie: string | null;
   soldBy: string | null;
   isStore?: boolean; // a store bill: no gifts to edit
+  canVoid?: boolean; // store POS: managers only (the API enforces it too)
+  lockSoldBy?: boolean; // store POS: sold-by is the signed-in seller, not editable
 };
 
 const PM_LABEL: Record<string, string> = { cash: "Cash", card: "Card", upi: "UPI", other: "Other" };
@@ -204,7 +206,7 @@ export default function BillActions(p: Props) {
     });
     setBusy(null);
     if (res.ok) router.refresh();
-    else alert("Could not void this bill.");
+    else alert((await res.json().catch(() => null))?.message || "Could not void this bill.");
   };
 
   const saveEdit = async () => {
@@ -261,9 +263,11 @@ export default function BillActions(p: Props) {
         {p.status === "completed" && (
           <>
             <button onClick={() => setEditing(true)} className="btn btn-ghost">✎ Edit</button>
-            <button onClick={voidSale} disabled={busy === "void"} className="btn btn-ghost !text-rose-600">
-              {busy === "void" ? "Voiding…" : "↩ Void & restock"}
-            </button>
+            {p.canVoid !== false && (
+              <button onClick={voidSale} disabled={busy === "void"} className="btn btn-ghost !text-rose-600">
+                {busy === "void" ? "Voiding…" : "↩ Void & restock"}
+              </button>
+            )}
           </>
         )}
         <Link href="/sell" className="btn btn-ghost col-span-2 text-center">＋ New sale</Link>
@@ -291,6 +295,11 @@ export default function BillActions(p: Props) {
               </div>
               <input value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} placeholder="Notes" className="rounded-xl border border-slate-300 px-4 py-2.5 outline-none focus:border-brand" />
 
+              {p.lockSoldBy ? (
+                <p className="mt-1 text-xs text-slate-500">
+                  <span className="font-semibold uppercase tracking-wide">Sold by</span> {p.soldBy || "—"}
+                </p>
+              ) : (<>
               <p className="mt-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Sold by</p>
               <select
                 value={soldByOther ? OTHER : staffList.includes(f.soldBy) ? f.soldBy : f.soldBy ? OTHER : ""}
@@ -316,6 +325,7 @@ export default function BillActions(p: Props) {
                   className="rounded-xl border border-amber-400 bg-amber-50 px-4 py-2.5 outline-none focus:border-brand"
                 />
               )}
+              </>)}
 
               {!p.isStore && (<>
               <p className="mt-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Freebies given</p>

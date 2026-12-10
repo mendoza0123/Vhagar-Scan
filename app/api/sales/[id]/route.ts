@@ -3,8 +3,14 @@ import { unstable_noStore as noStore } from "next/cache";
 import { sql } from "@/lib/db";
 import { billNo } from "@/lib/format";
 import { normalizePhone } from "@/lib/phone";
+import { STORE_LOCATION } from "@/lib/store-mode";
+import { storeUser, isManager } from "@/lib/store-user";
 
 export const dynamic = "force-dynamic";
+
+// Store POS: a bill is reachable only if it was billed at THIS store (the booth's
+// bills and other stores' stay out of reach). The booth POS sees what it always did.
+const LOC = STORE_LOCATION ?? null;
 
 // GET /api/sales/123 — one bill with its line items (for the bill view).
 export async function GET(
@@ -21,7 +27,7 @@ export async function GET(
     SELECT id, bill_no, subtotal::float8 AS subtotal, discount::float8 AS discount,
            total::float8 AS total, payment_method, customer_name, customer_phone,
            delivery_method, note, sold_by, status, created_at
-    FROM sales WHERE id = ${id}`;
+    FROM sales WHERE id = ${id} AND (${LOC}::text IS NULL OR location = ${LOC}::text)`;
 
   if (saleRows.length === 0) {
     return NextResponse.json({ error: "not_found", id }, { status: 404 });
@@ -52,9 +58,22 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   if (!Number.isInteger(id) || id < 1) return NextResponse.json({ error: "bad_id" }, { status: 400 });
   const body = await req.json().catch(() => ({}));
 
+  // Store POS: signed-in staff only, this store's bills only, and the name on
+  // the record is the signed-in person's (never what the browser sends).
+  let staff: Awaited<ReturnType<typeof storeUser>> = null;
+  if (LOC) {
+    staff = await storeUser();
+    if (!staff) return NextResponse.json({ error: "unauthorized", message: "Signed out — sign in again." }, { status: 401 });
+    const here = await sql`SELECT 1 FROM sales WHERE id = ${id} AND location = ${LOC}`;
+    if (here.length === 0) return NextResponse.json({ error: "not_found", id }, { status: 404 });
+  }
+
   if (body?.action === "void") {
+    if (LOC && !isManager(staff))
+      return NextResponse.json(
+        { error: "manager_only", message: "Only a store manager can void a bill." }, { status: 403 });
     try {
-      const by = body?.by?.toString().trim() || null;
+      const by = staff ? staff.name : body?.by?.toString().trim() || null;
       const [{ void_sale: ok }] = await sql`SELECT void_sale(${id}, ${by}) AS void_sale`;
       return NextResponse.json({ ok, status: "void" });
     } catch (e: any) {
@@ -73,8 +92,9 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   const note = body?.note?.toString().trim() || null;
   // freebies can be granted after the sale (customer came back for the cap)
   const freebie = body?.freebie?.toString().trim() || null;
-  // sold_by is correctable post-sale (wrong person picked at the till)
-  const soldBy = body?.sold_by?.toString().trim() || null;
+  // sold_by is correctable post-sale at the booth (wrong person picked at the
+  // till). At the store it is the signed-in seller and stays as billed.
+  const soldBy = LOC ? null : body?.sold_by?.toString().trim() || null;
   // payment can be split ("cash + upi") — keep known tokens only
   const pmTokens = (body?.payment_method || "").toString().toLowerCase().split(/[^a-z]+/)
     .filter((t: string, i: number, a: string[]) => ["cash", "card", "upi", "other"].includes(t) && a.indexOf(t) === i);
@@ -87,6 +107,6 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
       freebie = CASE WHEN location IN (SELECT code FROM locations WHERE kind = 'store') THEN NULL ELSE ${freebie} END,
       sold_by = COALESCE(${soldBy}, sold_by),
       payment_method = COALESCE(${pm}, payment_method)
-    WHERE id = ${id} AND status = 'completed'`;
+    WHERE id = ${id} AND status = 'completed' AND (${LOC}::text IS NULL OR location = ${LOC}::text)`;
   return NextResponse.json({ ok: true });
 }
