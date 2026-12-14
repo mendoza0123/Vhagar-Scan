@@ -229,6 +229,7 @@ export default function CounterPage() {
       const c = ((await r.json()).notes as CreditNote[] | undefined)?.find((x) => x.note_no === no);
       if (!c) { say("err", `No credit note ${no} at this store.`); return; }
       if (c.state !== "open") { say("err", `${no} ${c.state === "used" ? "is already used up" : c.state === "expired" ? `expired on ${c.valid_until}` : "was cancelled"}.`); return; }
+      if (mobile && c.customer_phone !== mobile) { say("err", `${no} was given to ${c.customer_name || "another customer"} on another mobile number. Make the bill on that number to use it.`); return; }
       useNote(c);
     } catch { say("err", "No signal — credit note not checked. Try again."); }
   }

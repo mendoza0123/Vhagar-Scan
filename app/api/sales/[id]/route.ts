@@ -27,7 +27,9 @@ export async function GET(
     SELECT id, bill_no, subtotal::float8 AS subtotal, discount::float8 AS discount,
            total::float8 AS total, payment_method, customer_name, customer_phone,
            delivery_method, note, sold_by, status, created_at
-    FROM sales WHERE id = ${id} AND (${LOC}::text IS NULL OR location = ${LOC}::text)`;
+    FROM sales WHERE id = ${id}
+      AND CASE WHEN ${LOC}::text IS NULL THEN location NOT IN (SELECT code FROM locations WHERE kind = 'store')
+               ELSE location = ${LOC}::text END`;
 
   if (saleRows.length === 0) {
     return NextResponse.json({ error: "not_found", id }, { status: 404 });

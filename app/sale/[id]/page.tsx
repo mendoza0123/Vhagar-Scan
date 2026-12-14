@@ -87,8 +87,9 @@ async function getSale(id: number) {
            (SELECT jsonb_agg(jsonb_build_object('id', x.id, 'no', x.bill_no) ORDER BY x.id) FROM sales x WHERE x.exchange_of = s.id AND x.status = 'completed') AS exchanged_on
     FROM sales s LEFT JOIN locations l ON l.code = s.location
     WHERE s.id = ${id}
-      -- store POS: only this store's bills (booth bills hold other customers' details)
-      AND (${STORE_LOC}::text IS NULL OR s.location = ${STORE_LOC}::text)`;
+      -- store POS: only this store's bills; booth POS (no sign-in): never a store's bill
+      AND CASE WHEN ${STORE_LOC}::text IS NULL THEN s.location NOT IN (SELECT code FROM locations WHERE kind = 'store')
+               ELSE s.location = ${STORE_LOC}::text END`;
   if (rows.length === 0) return null;
   const sale = rows[0] as any;
   // The photo is joined live (not snapshotted) so a later/better product shot

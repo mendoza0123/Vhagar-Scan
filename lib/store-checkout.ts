@@ -63,6 +63,13 @@ export async function storeCheckout(req: NextRequest, body: any) {
     .filter((t: string, i: number, a: string[]) => ["cash", "card", "upi", "other"].includes(t) && a.indexOf(t) === i);
   const request = typeof body?.checkoutId === "string" && /^[A-Za-z0-9-]{8,64}$/.test(body.checkoutId) ? body.checkoutId : crypto.randomUUID();
 
+  // ---- a credit note belongs to the mobile number it was given to (its number runs in sequence, so it proves nothing) ----
+  const note = body?.creditNote?.toString().trim().toUpperCase() || null;
+  if (note) {
+    const [c] = await sql`SELECT customer_phone FROM store_credit_notes WHERE note_no = ${note} AND location = ${STORE_LOCATION}`;
+    if (c && c.customer_phone !== phone) return bad("credit", `${note} was given to another mobile number. Make the bill on that number to use it.`, 409);
+  }
+
   // ---- a manager allowing an exchange outside the exchange hours ----
   let approved: string | null = null;
   if (returns.length && body?.approve === true) {
@@ -79,7 +86,7 @@ export async function storeCheckout(req: NextRequest, body: any) {
   try {
     const [{ r }] = await sql`
       SELECT store_checkout(${request}, ${STORE_LOCATION}, ${JSON.stringify(items)}::jsonb, ${of}, ${JSON.stringify(returns)}::jsonb,
-               ${body?.creditNote?.toString().trim() || null}, ${name}, ${phone}, ${body?.customer?.email?.toString().trim() || null},
+               ${note}, ${name}, ${phone}, ${body?.customer?.email?.toString().trim() || null},
                ${body?.customer?.address?.toString().trim() || null}, ${pays.join(" + ") || "cash"}, ${me.name},
                ${body?.note?.toString().trim() || null}, ${approved}) AS r`;
     return NextResponse.json({ ...r, id: Number(r.id), total: Number(r.total), credit_used: Number(r.credit_used) }, { status: 201 });
