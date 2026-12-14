@@ -1,32 +1,36 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Image from "next/image";
 import { STUDIO } from "./studio";
 
-// The login's left panel — after the MotionSites "Loops Virtual Store" hero, made
-// for Vhagar. A poster over a softly blurred studio; the wheel (or "Walk in")
-// flies the poster past you and lands in front of a steel rail of Vhagar pieces.
-// At the rail a piece turns from side-on to face you on hover (hem tilts, a sheen
-// sweeps), its neighbours part, brushing past swings it, a chip names it, and
-// Store · Shirts · Tees re-hangs the rail. CSS 3D + springs, no WebGL — it must
-// stay light on the counter PC. Desktop only (lg+); phones never load it.
+// The login's left panel: a steel rail of Vhagar shirts and tees in a studio.
+// It opens straight at the rail — no intro to scroll past. The pieces slide in
+// along the rod, then each one turns to face you once; after that it waits for
+// the pointer. Hovering turns a piece from side-on to face you, its neighbours
+// part, brushing past swings it, a chip names it, and Store · Shirts · Tees
+// re-hangs the rail. CSS 3D + springs, no WebGL — it must stay light on the
+// counter PC. Desktop only (lg+); phones never load it.
 // Decorative: hidden from screen readers, nothing in it is focusable.
 
-type Piece = { id: string; name: string; kind: "shirt" | "tee" };
+// Product-only cut-outs (no models): public/login/<id>.webp, 460 px wide, trimmed so
+// the hanger's hook tip is the top edge, at the middle. h = height ÷ width.
+type Piece = { id: string; name: string; kind: "shirt" | "tee"; h: number };
 // ordered so neighbours contrast (colour, shirt/tee)
 const PIECES: Piece[] = [
-  { id: "shirt-mustard-slub", name: "Mustard Slub Shirt", kind: "shirt" },
-  { id: "tee-white-vibe", name: "White Vibe Tee", kind: "tee" },
-  { id: "shirt-mint-stripe", name: "Mint & White Stripe Shirt", kind: "shirt" },
-  { id: "tee-dark-red-logo", name: "Dark Red Logo Tee", kind: "tee" },
-  { id: "shirt-blush-check", name: "Blush & White Check Shirt", kind: "shirt" },
-  { id: "tee-sky-contrast", name: "Sky Blue Contrast Tee", kind: "tee" },
-  { id: "shirt-ecru-embroidered", name: "Ecru & Slate Embroidered Shirt", kind: "shirt" },
-  { id: "tee-white-silhouette", name: "White Silhouette Tee", kind: "tee" },
-  { id: "shirt-rose-abstract", name: "Blush & Rose Abstract Shirt", kind: "shirt" },
-  { id: "shirt-blush-abstract", name: "Blush Abstract Shirt", kind: "shirt" },
+  { id: "shirt-sky-check", name: "Sky Blue Check Shirt", kind: "shirt", h: 620 / 460 },
+  { id: "tee-black-slogan", name: "Black Slogan Tee", kind: "tee", h: 589 / 460 },
+  { id: "shirt-rust-abstract", name: "Rust & Teal Abstract Shirt", kind: "shirt", h: 612 / 460 },
+  { id: "tee-offwhite-slogan", name: "Off White Slogan Tee", kind: "tee", h: 594 / 460 },
+  { id: "shirt-maroon", name: "Maroon Full-Sleeve Shirt", kind: "shirt", h: 591 / 460 },
+  { id: "tee-sky-graphic", name: "Sky Blue Graphic Tee", kind: "tee", h: 577 / 460 },
+  { id: "shirt-ecru-embroidered", name: "Ecru & Slate Embroidered Shirt", kind: "shirt", h: 610 / 460 },
+  { id: "tee-dark-red-logo", name: "Dark Red Logo Tee", kind: "tee", h: 582 / 460 },
+  { id: "shirt-black-stripe", name: "Black & Grey Stripe Shirt", kind: "shirt", h: 613 / 460 },
+  { id: "shirt-navy-floral", name: "Navy Floral Shirt", kind: "shirt", h: 606 / 460 },
 ];
+const TALLEST = Math.max(...PIECES.map((p) => p.h));
+const src = (p: Piece) => `/login/${p.id}.webp`;
+
 const TABS = [
   { k: "all", label: "Store" },
   { k: "shirt", label: "Shirts" },
@@ -44,16 +48,6 @@ function step(s: Sp, k: number, c: number, dt: number) {
 }
 const still = (s: Sp, e = 0.0005) => Math.abs(s.t - s.x) < e && Math.abs(s.v) < e;
 const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
-const ease = (t: number) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
-
-// poster groups: offset from the centre (px at u = 1), parallax travel, how early each leaves on the zoom
-const POSTER = [
-  { key: "top", ox: 0, oy: -200, travel: 18, lead: 1.0 },
-  { key: "name", ox: 0, oy: -40, travel: 27, lead: 1.1 },
-  { key: "chips", ox: 170, oy: 80, travel: 48, lead: 1.35 },
-  { key: "notes", ox: -180, oy: 120, travel: 36, lead: 1.22 },
-  { key: "link", ox: 0, oy: 290, travel: 15, lead: 0.92 },
-] as const;
 
 export default function StoreRail() {
   const [desk, setDesk] = useState(false);
@@ -74,92 +68,70 @@ function Scene() {
   const capRef = useRef<HTMLDivElement>(null);
   const tabsRef = useRef<HTMLDivElement>(null);
   const inkRef = useRef<HTMLDivElement>(null);
-  const hintRef = useRef<HTMLButtonElement>(null);
-  const groupRefs = useRef<(HTMLDivElement | null)[]>([]);
   const cardRefs = useRef<(HTMLDivElement | null)[]>([]);
   const tabBtnRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const [tab, setTab] = useState<TabK>("all");
   const [hover, setHover] = useState<number | null>(null);
-  const [size, setSize] = useState({ w: 900, h: 900 });
+  const [size, setSize] = useState<{ w: number; h: number } | null>(null);
+  const [ready, setReady] = useState(false); // the photos are decoded — hang them
 
   // all motion lives in refs; one rAF loop runs only while something still moves
   const m = useRef({
     reduce: false,
+    inside: false, // the pointer is over the panel
     ptr: { x: sp(), y: sp(), vx: 0 },
-    zoom: sp(),          // 0 = the poster, 1 = at the rail
-    lead: 0,             // where the wheel has pushed the zoom
-    committed: false,
     ink: { l: sp(), r: sp() },
     hover: null as number | null,
-    cards: PIECES.map(() => ({ turn: sp(), shift: sp(), swing: sp(), base: sp(), vis: sp(1) })),
+    cards: PIECES.map(() => ({ turn: sp(), shift: sp(), swing: sp(), base: sp(), vis: sp(0) })),
     placed: false,
-    layout: { order: [] as number[], spacing: 0, cardW: 0, cardH: 0, u: 1 },
+    layout: { order: [] as number[], spacing: 0, cardW: 0, u: 1 },
     raf: 0,
     last: 0,
   });
 
   // ---- layout: where each visible piece hangs on the rod ----
-  const u = clamp(size.w / 1100, 0.62, 1.35);
-  const visible = PIECES.map((p) => tab === "all" || p.kind === tab);
-  const order = PIECES.map((_, i) => i).filter((i) => visible[i]);
-  const railW = size.w * 0.84;
-  const spacing = Math.min(railW / (order.length + 0.6), 124 * u);
-  const cardW = Math.min(200 * u, spacing * 2.3);
-  const cardH = cardW * 1.36;
-  const rodY = size.h * 0.3;
-  const floorY = size.h * 0.89;
-  m.current.layout = { order, spacing, cardW, cardH, u };
+  const { w, h } = size ?? { w: 900, h: 900 };
+  const u = clamp(w / 1100, 0.62, 1.35);
+  const order = PIECES.map((_, i) => i).filter((i) => tab === "all" || PIECES[i].kind === tab);
+  const railW = w * 0.84;
+  const spacing = Math.min(railW / (order.length + 0.9), 128 * u);
+  // big enough to read the print, never taller than the space under the rod;
+  // the same on every tab, so nothing jumps in size when the rail re-hangs
+  const cardW = Math.min(340 * u, w * 0.31, (h * 0.46) / TALLEST);
+  // a piece's resting place on the rod — a little left of centre, because hanging side-on its near half leans right
+  const rest = (k: number) => (k - (order.length - 1) / 2) * spacing - cardW * 0.05;
+  const rodY = h * 0.27;
+  const floorY = h * 0.89;
+  const depth = 1300 * u; // the CSS perspective
+  m.current.layout = { order, spacing, cardW, u };
 
   // ---- write every transform from the current spring values (re-made each render; the loop reads the latest) ----
   const paint = () => {
     const s = m.current;
-    const p = s.zoom.x;
     const px = s.ptr.x.x, py = s.ptr.y.x;
-
-    // the poster drifts against the pointer; on the zoom it flies past (scale 1 → 3.6, blur to 44 px), nearest first
-    POSTER.forEach((g, i) => {
-      const el = groupRefs.current[i];
-      if (!el) return;
-      const e = ease(clamp(p * g.lead));
-      const sc = 1 + 2.6 * e;
-      const tx = g.ox * u * sc - px * g.travel * u;
-      const ty = g.oy * u * sc - py * g.travel * u * 0.6;
-      el.style.transform = `translate(-50%,-50%) translate3d(${tx}px,${ty}px,0) scale(${sc})`;
-      el.style.filter = e > 0.002 ? `blur(${44 * e}px)` : "none";
-      el.style.opacity = String(clamp(1 - e * 1.25));
-    });
-    if (hintRef.current) {
-      hintRef.current.style.opacity = String(clamp(1 - p * 3));
-      hintRef.current.style.pointerEvents = p > 0.3 ? "none" : "";
-    }
-
-    // the room: blurred and turned away behind the poster; the camera swings in by p²
-    const cam = p * p;
     if (roomRef.current) {
-      const near = clamp(p / 0.85);
-      const blur = 8 * (1 - near);
       roomRef.current.style.transform =
-        `translate3d(${-px * 10 * u}px, ${-py * 6 * u}px, 0) scale(${1 + 0.12 * (1 - cam)}) ` +
-        `rotateY(${24 * (1 - cam) + px * 4 * cam}deg) rotateX(${py * -5 * cam}deg)`;
-      roomRef.current.style.filter = blur > 0.05 ? `blur(${blur}px)` : "none";
-      roomRef.current.style.pointerEvents = p > 0.6 ? "" : "none";
+        `translate3d(${-px * 10 * u}px, ${-py * 6 * u}px, 0) rotateY(${px * 4}deg) rotateX(${py * -3}deg)`;
     }
 
-    // the pieces
     const hi = s.hover;
     s.cards.forEach((c, i) => {
       const el = cardRefs.current[i];
       if (!el) return;
       const t = c.turn.x;
+      const z = 90 * t * u; // it comes towards you — and down a touch, so its hook stays on the rod
+      const y = (h / 2 - rodY) * (z / depth);
+      // a piece leaving the rail is lifted off the rod as it fades
       el.style.transform =
-        `translate3d(${c.base.x + c.shift.x}px, ${(1 - c.vis.x) * 70}px, ${36 * t * u}px) rotateZ(${c.swing.x}deg) ` +
-        `rotateY(${-56 * (1 - t)}deg) rotateX(${9 * t}deg)`;
+        `translate3d(${c.base.x + c.shift.x}px, ${y + (c.vis.x - 1) * 26 * u}px, ${z}px) rotateZ(${c.swing.x}deg) ` +
+        `rotateY(${-56 * (1 - t)}deg) rotateX(${4 * t}deg)`;
       el.style.opacity = String(clamp(c.vis.x));
       el.style.visibility = c.vis.x < 0.02 && c.vis.t === 0 ? "hidden" : "";
       el.style.zIndex = String(hi === i ? 40 : 20 - (hi == null ? 0 : Math.abs(order.indexOf(i) - order.indexOf(hi))));
+      el.style.setProperty("--shade", String(clamp(1 - t)));
     });
-    // the name chip follows the hovered piece's hem
+    // the name chip sits under the hem of the piece that is facing you
     if (capRef.current) {
       if (hi != null) {
         const c = s.cards[hi];
@@ -167,12 +139,7 @@ function Scene() {
         capRef.current.style.opacity = String(clamp(c.turn.x * 1.4 - 0.2));
       } else capRef.current.style.opacity = "0";
     }
-    // the tabs rise in as the zoom lands
     if (tabsRef.current) {
-      const e = clamp((p - 0.6) / 0.4);
-      tabsRef.current.style.transform = `translate(-50%, ${(1 - e) * 40}px)`;
-      tabsRef.current.style.opacity = String(e);
-      tabsRef.current.style.pointerEvents = e > 0.8 ? "" : "none";
       tabsRef.current.style.setProperty("--ink-l", `${s.ink.l.x}px`);
       tabsRef.current.style.setProperty("--ink-r", `${s.ink.r.x}px`);
     }
@@ -199,7 +166,6 @@ function Scene() {
       };
       adv(s.ptr.x, 60, crit(60, 0.95));
       adv(s.ptr.y, 60, crit(60, 0.95));
-      adv(s.zoom, 40, crit(40, 0.95));
       // the ink's leading edge is quicker than its trailing edge, so it stretches, then gathers
       const right = s.ink.r.t > s.ink.r.x + 0.5;
       adv(s.ink.l, right ? 110 : 280, right ? 21 : 33);
@@ -207,14 +173,14 @@ function Scene() {
       for (const c of s.cards) {
         adv(c.turn, 120, crit(120, 0.82));
         adv(c.shift, 140, crit(140, 0.9));
-        adv(c.base, 90, crit(90, 0.95));
+        adv(c.base, 60, crit(60, 0.95));
         adv(c.vis, 70, crit(70, 1));
         if (R) { c.swing.x = 0; c.swing.v = 0; }
         else { step(c.swing, 26, 1.6, dt); c.swing.x = clamp(c.swing.x, -12, 12); } // a pendulum
       }
       paintRef.current();
       const moving =
-        !still(s.ptr.x) || !still(s.ptr.y) || !still(s.zoom, 0.0002) || !still(s.ink.l, 0.05) || !still(s.ink.r, 0.05) ||
+        !still(s.ptr.x) || !still(s.ptr.y) || !still(s.ink.l, 0.05) || !still(s.ink.r, 0.05) ||
         s.cards.some((c) => !still(c.turn) || !still(c.shift, 0.05) || !still(c.swing, 0.01) || !still(c.base, 0.05) || !still(c.vis));
       s.raf = moving ? requestAnimationFrame(frame) : 0;
     };
@@ -222,7 +188,16 @@ function Scene() {
   };
   const kick = () => kickRef.current();
 
-  // ---- size + reduced motion + pointer + wheel ----
+  // ---- decode the photos first, so the rail fills in one move instead of popping in ----
+  useEffect(() => {
+    let live = true;
+    const go = () => { if (live) setReady(true); };
+    const slow = window.setTimeout(go, 4000); // weak signal: hang what has arrived
+    Promise.allSettled(PIECES.map((p) => { const i = new Image(); i.src = src(p); return i.decode(); })).then(go);
+    return () => { live = false; window.clearTimeout(slow); };
+  }, []);
+
+  // ---- size + reduced motion + pointer ----
   useEffect(() => {
     const el = root.current;
     if (!el) return;
@@ -232,6 +207,7 @@ function Scene() {
     ro.observe(el);
     const move = (e: PointerEvent) => {
       const r = el.getBoundingClientRect();
+      s.inside = true;
       s.ptr.x.t = clamp(((e.clientX - r.left) / r.width) * 2 - 1, -1, 1);
       s.ptr.y.t = clamp(((e.clientY - r.top) / r.height) * 2 - 1, -1, 1);
       s.ptr.vx = e.movementX;
@@ -242,13 +218,13 @@ function Scene() {
     // not by hit-testing — the turned piece is wider than its slot and the
     // neighbours part, so hit-testing would flicker in the gaps
     const pick = (cx: number, cy: number) => {
-      const w = piecesRef.current;
-      if (!w || s.zoom.x < 0.85) return;
-      const r = w.getBoundingClientRect();
-      const { order, spacing, cardW, cardH, u } = s.layout;
+      const box = piecesRef.current;
+      if (!box) return;
+      const r = box.getBoundingClientRect();
+      const { order, spacing, cardW, u } = s.layout;
       const x = cx - r.left, y = cy - r.top;
       let best: number | null = null;
-      if (y > -20 * u && y < cardH + 30 * u) {
+      if (y > -20 * u && y < cardW * TALLEST + 30 * u) {
         let d = Infinity;
         for (const i of order) {
           const dd = Math.abs(x - s.cards[i].base.t);
@@ -263,30 +239,20 @@ function Scene() {
       }
     };
     const leave = () => {
+      s.inside = false;
       s.ptr.x.t = 0; s.ptr.y.t = 0;
       if (s.hover != null) { s.hover = null; setHover(null); }
       kick();
     };
-    const wheel = (e: WheelEvent) => {
-      e.preventDefault();
-      s.lead = clamp(s.lead + e.deltaY / (window.innerHeight * 1.1));
-      if (!s.committed && s.lead > 0.7) { s.committed = true; s.lead = 1; }
-      else if (s.committed && s.lead < 0.3) { s.committed = false; s.lead = 0; setHover(null); }
-      s.zoom.t = s.committed ? 1 : s.lead;
-      kick();
-    };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape" && s.committed) go(false); };
     el.addEventListener("pointermove", move);
+    el.addEventListener("pointerdown", move);
     el.addEventListener("pointerleave", leave);
-    el.addEventListener("wheel", wheel, { passive: false });
-    window.addEventListener("keydown", esc);
     kick();
     return () => {
       ro.disconnect();
       el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerdown", move);
       el.removeEventListener("pointerleave", leave);
-      el.removeEventListener("wheel", wheel);
-      window.removeEventListener("keydown", esc);
       cancelAnimationFrame(s.raf);
       s.raf = 0;
     };
@@ -296,15 +262,19 @@ function Scene() {
   // ---- hang the pieces where the layout says; re-hang on a tab change ----
   useEffect(() => {
     const s = m.current;
-    const span = spacing * (order.length - 1);
+    const hang = ready && size != null;
     PIECES.forEach((_, i) => {
       const k = order.indexOf(i);
       const c = s.cards[i];
-      if (k >= 0) { c.base.t = -span / 2 + k * spacing; c.vis.t = 1; }
-      else c.vis.t = 0;
-      if (!s.placed) { c.base.x = c.base.t; c.vis.x = c.vis.t; } // first paint: no slide-in
+      if (k >= 0) c.base.t = rest(k);
+      c.vis.t = hang && k >= 0 ? 1 : 0;
+      if (hang && !s.placed) {
+        // the first time, they run in along the rod from the right, the last one from furthest away
+        c.base.x = c.base.t + (s.reduce ? 0 : (140 + 46 * k) * u);
+        if (!s.reduce) c.swing.v = 34;
+      }
     });
-    s.placed = true;
+    if (hang) s.placed = true;
     // the ink goes to the active tab
     const bar = tabsRef.current, btn = tabBtnRefs.current[TABS.findIndex((t) => t.k === tab)];
     if (bar && btn) {
@@ -315,39 +285,61 @@ function Scene() {
     }
     kick();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, spacing]);
+  }, [tab, spacing, ready, size != null]);
 
   // ---- hover: the piece turns to face you, its neighbours part ----
   useEffect(() => {
     const s = m.current;
     s.hover = hover;
     const hk = hover == null ? -1 : order.indexOf(hover);
-    const gap = cardW * 0.62;
+    const last = order.length - 1;
+    const end = railW / 2 - 12 * u; // nothing is pushed past the posts
+    const tight = Math.min(spacing, cardW * 0.14); // the closest two pieces may hang
+    // how far in from an end the facing piece must be for the n pieces beyond it to fit
+    const room = (n: number) => (n ? cardW * 0.5 + n * tight : cardW * 0.36);
+    const hx = hk < 0 ? 0 : clamp(rest(hk), -end + room(hk), end - room(last - hk));
     PIECES.forEach((_, i) => {
       const c = s.cards[i];
       c.turn.t = i === hover ? 1 : 0;
       const k = order.indexOf(i);
-      if (hk < 0 || k < 0 || k === hk) { c.shift.t = 0; return; }
-      const d = k - hk, a = Math.abs(d);
-      c.shift.t = Math.sign(d) * gap * (a === 1 ? 1 : a === 2 ? 0.62 : a === 3 ? 0.3 : 0.12);
+      if (hk < 0 || k < 0) { c.shift.t = 0; return; }
+      if (k === hk) { c.shift.t = hx - rest(k); return; }
+      const a = Math.abs(k - hk);
+      const push = cardW * 0.5 * (a === 1 ? 1 : a === 2 ? 0.75 : a === 3 ? 0.5 : a === 4 ? 0.3 : 0.15);
+      const x = k > hk ? Math.min(rest(k) + push, end - cardW * 0.1 - (last - k) * tight) : Math.max(rest(k) - push, -end + k * tight);
+      c.shift.t = x - rest(k);
     });
     kick();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hover, cardW, tab]);
+  }, [hover, cardW, spacing, tab]);
 
-  const go = (to: boolean) => {
+  // ---- shown once: each piece on the rail turns to face you, then it rests ----
+  // Stops for good when the pointer comes over, and waits while someone is typing.
+  useEffect(() => {
     const s = m.current;
-    s.committed = to; s.lead = to ? 1 : 0; s.zoom.t = to ? 1 : 0;
-    if (!to) setHover(null);
-    kick();
-  };
+    if (!ready || s.reduce) return;
+    let k = 0;
+    const id = window.setInterval(() => {
+      if (s.inside) { window.clearInterval(id); return; }
+      if (document.hidden) return;
+      if (document.activeElement instanceof HTMLInputElement) { setHover(null); return; }
+      const { order } = s.layout;
+      if (k >= order.length) { setHover(null); window.clearInterval(id); return; }
+      setHover(order[k++]);
+    }, 1900);
+    return () => window.clearInterval(id);
+  }, [ready, tab]);
 
   return (
-    <div ref={root} aria-hidden className="absolute inset-0 select-none overflow-hidden" style={{ perspective: `${1300 * u}px` }}>
+    <div ref={root} aria-hidden className="absolute inset-0 select-none overflow-hidden" style={{ perspective: `${depth}px` }}>
       {/* ---------- the studio: a dark ceiling into warm Dune walls, a pale floor ---------- */}
       <div ref={roomRef} className="absolute inset-0 origin-center will-change-transform" style={{ transformStyle: "preserve-3d" }}>
-        <div className="absolute -inset-[8%]" style={{ background: STUDIO }} />
-        <div className="absolute inset-x-[-8%] bottom-[-8%] top-[72%]" style={{ background: "radial-gradient(55% 70% at 50% 30%, rgba(255,255,255,.35), transparent 70%)" }} />
+        {/* the wall stands a garment's width behind the rail (scaled back up to fill the panel):
+            at the rail's own depth it would slice the far half off every piece hanging side-on */}
+        <div className="absolute inset-0" style={{ transform: `translateZ(${-cardW}px) scale(${1 + cardW / depth})` }}>
+          <div className="absolute -inset-[8%]" style={{ background: STUDIO }} />
+          <div className="absolute inset-x-[-8%] bottom-[-8%] top-[68%]" style={{ background: "radial-gradient(55% 50% at 50% 50%, rgba(255,255,255,.35), transparent)" }} />
+        </div>
 
         {/* the embossed wall label */}
         <p className="absolute left-1/2 top-[11%] -translate-x-1/2 whitespace-nowrap font-semibold leading-[0.8] tracking-[-0.06em]"
@@ -357,7 +349,7 @@ function Scene() {
 
         {/* the rail: a steel П on bell feet */}
         <div className="absolute left-1/2 -translate-x-1/2" style={{ top: rodY, width: railW, height: floorY - rodY, transformStyle: "preserve-3d" }}>
-          <Steel className="absolute inset-x-0 top-0" style={{ height: 9 * u }} />
+          <Steel className="absolute inset-x-0 top-0" style={{ height: 7 * u }} />
           {[0, 1].map((side) => (
             <div key={side} className="absolute top-0 h-full" style={{ [side ? "right" : "left"]: 0, width: 9 * u } as React.CSSProperties}>
               <Steel className="absolute inset-x-0 top-0" style={{ bottom: 20 * u }} vertical />
@@ -368,95 +360,41 @@ function Scene() {
             </div>
           ))}
 
-          {/* the pieces */}
+          {/* the pieces: the photo's top edge is the hook, so it loops over the rod */}
           <div ref={piecesRef} className="pointer-events-none absolute left-1/2 top-0" style={{ transformStyle: "preserve-3d" }}>
             {PIECES.map((p, i) => (
               <div key={p.id} ref={(el) => { cardRefs.current[i] = el; }}
-                   className="absolute top-0 will-change-transform"
-                   style={{ width: cardW, marginLeft: -cardW / 2, marginTop: -16 * u, transformOrigin: `50% ${16 * u}px`, transformStyle: "preserve-3d" }}>
-                <Hanger w={cardW} u={u} />
-                <div className="relative overflow-hidden rounded-[5px] bg-[#e8e2d6]"
-                     style={{ height: cardH, boxShadow: "0 22px 30px -14px rgba(10,16,12,.65), 0 2px 6px rgba(10,16,12,.3)" }}>
-                  <Image src={`/login/${p.id}.jpg`} alt="" fill sizes={`${Math.ceil(cardW)}px`} className="object-cover object-top" priority={i < 5} />
-                  <div className="absolute inset-0 bg-gradient-to-r from-black/30 via-transparent to-white/10" />
-                  <div className={`absolute inset-y-0 -left-[70%] w-[70%] bg-gradient-to-r from-transparent via-white/40 to-transparent ${hover === i ? "motion-safe:animate-[sheen_.75s_ease-out_forwards]" : "opacity-0"}`} />
+                   className="absolute top-0 opacity-0 will-change-transform"
+                   style={{ width: cardW, height: cardW * p.h, marginLeft: -cardW / 2, marginTop: -3 * u, transformOrigin: "50% 0" }}>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={src(p)} alt="" draggable={false} className="block h-full w-full" style={{ filter: `drop-shadow(0 ${12 * u}px ${12 * u}px rgba(10,16,12,.38))` }} />
+                {/* light on the cloth only: masked to the garment */}
+                <div className="absolute inset-0 overflow-hidden"
+                     style={{ WebkitMaskImage: `url(${src(p)})`, maskImage: `url(${src(p)})`, WebkitMaskSize: "100% 100%", maskSize: "100% 100%" }}>
+                  <div className="absolute inset-0 bg-gradient-to-r from-black/45 via-black/10 to-transparent" style={{ opacity: "var(--shade,1)" }} />
+                  <div className={`absolute inset-y-0 -left-[70%] w-[70%] bg-gradient-to-r from-transparent via-white/30 to-transparent ${hover === i ? "motion-safe:animate-[sheen_.75s_ease-out_forwards]" : "opacity-0"}`} />
                 </div>
               </div>
             ))}
             {/* the name chip under the hem */}
-            <div ref={capRef} className="pointer-events-none absolute left-0 whitespace-nowrap rounded-[3px] bg-store-dune px-2 py-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-store-nomad opacity-0 shadow"
-                 style={{ top: cardH + 32 * u }}>
+            <div ref={capRef} className="pointer-events-none absolute left-0 whitespace-nowrap rounded-[3px] bg-store-nomad px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-white opacity-0 shadow"
+                 style={{ top: cardW * TALLEST + 34 * u }}>
               {hover != null ? PIECES[hover].name : ""}
             </div>
           </div>
         </div>
       </div>
 
-      {/* ---------- the poster ---------- */}
-      <div className="pointer-events-none absolute inset-0">
-        {POSTER.map((g, i) => (
-          <div key={g.key} ref={(el) => { groupRefs.current[i] = el; }}
-               className="absolute left-1/2 top-1/2 whitespace-nowrap will-change-transform"
-               style={{ transform: `translate(-50%,-50%) translate3d(${g.ox * u}px,${g.oy * u}px,0)` }}>
-            <div className="motion-safe:animate-[rise_.9s_ease-out_both]" style={{ animationDelay: `${0.1 + i * 0.07}s` }}>
-              {g.key === "top" && (
-                <p className="text-center font-medium leading-[0.9] tracking-[-0.05em] text-white" style={{ fontSize: 40 * u }}>
-                  Shirts &amp; Tees /<br />Retail Store
-                </p>
-              )}
-              {g.key === "name" && (
-                <div className="flex items-center" style={{ gap: 16 * u }}>
-                  <span className="flex" style={{ gap: 4 * u }}>
-                    {[0, 1].map((k) => (
-                      <span key={k} className="rounded-full border border-white/40 bg-white/20 shadow-[inset_0_-6px_12px_rgba(255,255,255,.25),inset_0_4px_10px_rgba(0,0,0,.25)]"
-                            style={{ width: 42 * u, height: 42 * u }} />
-                    ))}
-                  </span>
-                  <span className="font-semibold leading-[0.8] tracking-[-0.08em]"
-                        style={{ fontSize: 150 * u, color: "rgba(255,255,255,.30)", textShadow: "0 -2px 0 rgba(0,0,0,.18), 0 6px 22px rgba(255,255,255,.16)" }}>
-                    vhagar<sup className="align-super text-[0.16em] tracking-normal">®</sup>
-                  </span>
-                </div>
-              )}
-              {g.key === "chips" && (
-                <div className="relative" style={{ width: 190 * u, height: 84 * u }}>
-                  {([["Shirts", 0, 0], ["Tees", 58, 28], ["Polos", 20, 56]] as const).map(([t, x, y]) => (
-                    <span key={t} className="absolute rounded-[3px] bg-store-dune px-2 py-0.5 font-semibold text-store-nomad shadow-sm"
-                          style={{ left: x * u, top: y * u, fontSize: 17 * u }}>{t}</span>
-                  ))}
-                </div>
-              )}
-              {g.key === "notes" && (
-                <div className="relative font-medium text-white" style={{ width: 150 * u, height: 84 * u, fontSize: 18 * u }}>
-                  <span className="absolute" style={{ left: 0, top: 0 }}>Scan</span>
-                  <span className="absolute" style={{ left: 60 * u, top: 28 * u }}>Bill</span>
-                  <span className="absolute" style={{ left: 18 * u, top: 56 * u }}>Exchange</span>
-                </div>
-              )}
-              {g.key === "link" && <span className="font-medium text-white/80" style={{ fontSize: 17 * u }}>vhagar.co</span>}
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {/* walk in */}
-      <button ref={hintRef} type="button" tabIndex={-1} onClick={() => go(true)}
-              className="absolute bottom-8 left-1/2 -translate-x-1/2 rounded-full bg-store-nomad/85 px-5 py-2.5 text-xs font-semibold text-white shadow-lg backdrop-blur-sm transition-colors hover:bg-store-nomad">
-        Scroll to walk in ↓
-      </button>
-
       {/* ---------- header ---------- */}
-      <button type="button" tabIndex={-1} onClick={() => go(false)} className="absolute left-6 top-4" title="Back to the poster">
-        {/* the lockup file is a padded square — crop to the dragon + wordmark */}
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src="/brand/lockup-stone.png" alt="" className="h-[66px] w-[110px] object-cover" />
-      </button>
-      <div className="absolute right-8 top-8 flex gap-8 text-[14px] font-medium text-white/90">
+      {/* the lockup file is a padded square — crop to the dragon + wordmark */}
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src="/brand/lockup-stone.png" alt="" draggable={false} className="pointer-events-none absolute left-6 top-4 h-[66px] w-[110px] object-cover" />
+      <div className="pointer-events-none absolute right-8 top-8 flex gap-8 text-[14px] font-medium text-white/90">
         <span>Retail Store</span><span>// Kalher</span>
       </div>
 
       {/* ---------- Store · Shirts · Tees ---------- */}
-      <div ref={tabsRef} className="absolute bottom-7 left-1/2 flex opacity-0" style={{ transform: "translate(-50%,40px)" }}>
+      <div ref={tabsRef} className="absolute bottom-7 left-1/2 flex -translate-x-1/2">
         {TABS.map((t, i) => (
           <button key={t.k} ref={(el) => { tabBtnRefs.current[i] = el; }} type="button" tabIndex={-1}
                   onClick={() => { setHover(null); setTab(t.k); }}
@@ -494,18 +432,5 @@ function Steel({ className = "", style, vertical }: { className?: string; style?
              : "linear-gradient(180deg,#f6f7f4,#c4c9c4 35%,#7d857f 60%,#d7dbd6 78%,#4a524d)",
            boxShadow: "0 6px 14px rgba(0,0,0,.3)",
          }} />
-  );
-}
-
-function Hanger({ w, u }: { w: number; u: number }) {
-  // a hook over the rod and a wooden shoulder bar the piece hangs from
-  const h = 30 * u;
-  const c = w / 2;
-  return (
-    <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="block overflow-visible" aria-hidden>
-      <path d={`M ${c} ${h * 0.7} L ${c} ${h * 0.42} C ${c} ${h * 0.12}, ${c + 11 * u} ${h * 0.02}, ${c + 11 * u} ${h * 0.3}`}
-            fill="none" stroke="#a2a9a4" strokeWidth={2.2 * u} strokeLinecap="round" />
-      <path d={`M ${w * 0.1} ${h - 2} Q ${c} ${h * 0.5} ${w * 0.9} ${h - 2}`} fill="none" stroke="#7a5a3c" strokeWidth={5 * u} strokeLinecap="round" />
-    </svg>
   );
 }
