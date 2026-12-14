@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { matchesType, type ProductType } from "@/lib/product-type";
+import { PIN_KEY } from "@/lib/staff";
 import type { RestickBatch } from "@/lib/restick";
 import { RetailTag, type Bar, type TagRow } from "./retail-tag";
 
@@ -20,6 +21,14 @@ type StockRow = {
 
 type MediaMode = "roll" | "a4";
 type QtyMode = "perPiece" | "perSku" | "custom";
+
+// A print waiting for its answer ("did the stickers come out?"). Kept in the browser
+// until answered, so closing the tab doesn't lose it: it is asked again next time.
+type PendingPrint = {
+  print_id: string; restick_id: string | null; style_code: string | null; what: string; labels: number;
+  by: string | null; lines: { sku: string; n: number; codes: string[] }[];
+};
+const PENDING_KEY = "vhagar.print.pending";
 
 const PAD_MM = 1.4; // internal padding; keeps content off the Endura edge dead-zone
 const SOFT_CAP = 250; // confirm before spooling a run bigger than this
@@ -102,6 +111,8 @@ export default function LabelsPage() {
   const [unitsByVariant, setUnitsByVariant] = useState<Record<string, string[]>>({});
   // ?batch=<id> — print exactly one QR re-stick batch (Admin → QR Re-stick, or the IMS)
   const [batch, setBatch] = useState<RestickBatch | null>(null);
+  const [unitsState, setUnitsState] = useState<"loading" | "ok" | "failed">("loading");
+  const [batchWanted, setBatchWanted] = useState(false); // the page was opened for one re-stick (?batch=)
   const [batchErr, setBatchErr] = useState<string | null>(null);
   const [skip, setSkip] = useState<Set<string>>(new Set()); // codes unticked in the batch
   const [generating, setGenerating] = useState(false);
@@ -123,6 +134,7 @@ export default function LabelsPage() {
     const params = new URLSearchParams(window.location.search);
     const id = params.get("batch");
     if (!id) return;
+    setBatchWanted(true);
     // &codes=A,B — print only those (e.g. the new codes an edit added)
     const only = new Set((params.get("codes") || "").split(",").map((c) => c.trim()).filter(Boolean));
     fetch(`/api/restick/${encodeURIComponent(id)}`, { cache: "no-store" })
@@ -169,9 +181,9 @@ export default function LabelsPage() {
     if (rows.length === 0) return;
     let cancelled = false;
     fetch("/api/units?all=1", { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : { units: {} }))
-      .then((d) => { if (!cancelled) setUnitsByVariant(d.units || {}); })
-      .catch(() => {});
+      .then((r) => { if (!r.ok) throw new Error(); return r.json(); })
+      .then((d) => { if (!cancelled) { setUnitsByVariant(d.units || {}); setUnitsState("ok"); } })
+      .catch(() => { if (!cancelled) setUnitsState("failed"); });
     return () => { cancelled = true; };
   }, [rows.length]);
 
@@ -196,6 +208,9 @@ export default function LabelsPage() {
         .filter((c) => c.status === "in_stock" && !skip.has(c.code) && bySku.has(c.sku))
         .map((c) => ({ key: c.code, row: bySku.get(c.sku)!, code: c.code }));
     }
+    // opened for one re-stick that is still loading (or wasn't found): nothing to print,
+    // never every product instead
+    if (batchWanted) return [];
     const useManual = manual.size > 0;
     const filtered = rows.filter(
       (r) =>
@@ -241,7 +256,7 @@ export default function LabelsPage() {
       return proof;
     }
     return out;
-  }, [rows, styleCode, category, type, qtyMode, customCopies, manual, sizeSel, unitsByVariant, sampleN, batch, skip]);
+  }, [rows, styleCode, category, type, qtyMode, customCopies, manual, sizeSel, unitsByVariant, sampleN, batch, batchWanted, skip]);
 
   // The size filter works when exactly ONE style is selected — either via the
   // Style dropdown, or a single tick in the manual picker.
@@ -383,7 +398,50 @@ export default function LabelsPage() {
 
   const widthTooWide = labelW > 108; // Endura max print width
   const sizeInvalid = labelW < 20 || labelW > 118 || labelH < 10 || labelH > 300;
-  const canPrint = ready && stickers.length > 0 && !widthTooWide && !sizeInvalid && !generating;
+  // without the piece codes every sticker would carry the size's shared QR
+  const codesReady = !!batch || unitsState === "ok";
+  const canPrint = codesReady && ready && stickers.length > 0 && !widthTooWide && !sizeInvalid && !generating;
+
+  // ---- "did the stickers come out?" — the answer is what updates the store's stock ----
+  const [ask, setAskState] = useState<PendingPrint | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [askErr, setAskErr] = useState<string | null>(null);
+  const [logged, setLogged] = useState<string | null>(null);
+  const setAsk = (p: PendingPrint | null) => {
+    setAskState(p);
+    try { if (p) localStorage.setItem(PENDING_KEY, JSON.stringify(p)); else localStorage.removeItem(PENDING_KEY); } catch { /* blocked or full */ }
+  };
+  useEffect(() => {
+    try { const p = JSON.parse(localStorage.getItem(PENDING_KEY) || "null"); if (p?.print_id && Array.isArray(p.lines)) setAskState(p); } catch { /* none */ }
+  }, []);
+  const styleOf = useMemo(() => new Map(rows.map((r) => [r.variant_sku, r.style_code])), [rows]);
+  async function answer(to: "store" | "warehouse" | "none") {
+    if (!ask || asking) return;
+    setAskErr(null);
+    // a big mixed run is usually a slip ("print everything"): make sure before it all counts as store stock
+    const products = new Set(ask.lines.map((l) => styleOf.get(l.sku) ?? l.sku)).size;
+    if (to === "store" && products > 5 &&
+        !window.confirm(`This adds up to ${ask.labels.toLocaleString("en-IN")} pieces of ${products} products to the store's inventory.\n\nAre all of them in the store?`)) return;
+    if (to === "none") { setAsk(null); setLogged("Not recorded — nothing was printed."); return; }
+    setAsking(true);
+    try {
+      const r = await fetch("/api/label-prints", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...ask, to_store: to === "store", pin: sessionStorage.getItem(PIN_KEY) }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d?.message || "Not saved — try again.");
+      setAsk(null);
+      setLogged(to === "warehouse" ? "Recorded in the print log. The pieces stay in the warehouse."
+        : d.added > 0 ? `${d.added} piece${d.added === 1 ? "" : "s"} added to ${d.to_name}'s inventory (${d.transfer_no}).${d.added < ask.labels ? ` The other ${ask.labels - d.added} were already counted there.` : ""}`
+        : "Recorded in the print log. Nothing added: the store already counts these pieces. If more pieces came in, a manager adds them in storepos → Inventory.");
+    } catch (e: any) {
+      // safe to press again: the same print is only ever counted once
+      setAskErr(e instanceof TypeError ? "No signal — press again when it is back. It can't be counted twice." : e.message);
+    } finally {
+      setAsking(false);
+    }
+  }
 
   const doPrint = () => {
     const pageCount = mediaMode === "roll" ? stickers.length : pages.length;
@@ -396,6 +454,7 @@ export default function LabelsPage() {
       )
     )
       return;
+    setLogged(null);
     window.print();
     // the sticker print log (Admin → QR Re-stick, IMS → QR Labels): what, how many, who
     const styles = Array.from(new Map(stickers.map((s) => [s.row.style_code, s.row.name])));
@@ -408,14 +467,22 @@ export default function LabelsPage() {
       : styles.slice(0, 2).map(([, n]) => n).join(", ") + (styles.length > 2 ? ` +${styles.length - 2} more` : ""));
     let by: string | null = null;
     try { by = new URLSearchParams(window.location.search).get("by") || localStorage.getItem("vhagar.restick.by"); } catch { /* blocked */ }
+    const bySku = new Map<string, { sku: string; n: number; codes: string[] }>();
+    for (const s of stickers) {
+      const l = bySku.get(s.row.variant_sku) ?? { sku: s.row.variant_sku, n: 0, codes: [] };
+      l.n++;
+      if (s.code !== s.row.variant_sku) l.codes.push(s.code); // its own piece code, not the size's shared QR
+      bySku.set(l.sku, l);
+    }
+    const p: PendingPrint = {
+      print_id: crypto.randomUUID(), restick_id: batch?.id ?? null, style_code: styles.length === 1 ? styles[0][0] : null,
+      what, labels: stickers.length, by, lines: Array.from(bySku.values()),
+    };
+    if (sampleN === 0) { setAskErr(null); setAsk(p); return; }
+    // a sample run is a printer test: logged, never stock
     fetch("/api/label-prints", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      keepalive: true,
-      body: JSON.stringify({
-        restick_id: batch?.id ?? null, style_code: styles.length === 1 ? styles[0][0] : null,
-        what, labels: stickers.length, by,
-      }),
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...p, to_store: false }),
     }).catch(() => {});
   };
 
@@ -522,6 +589,7 @@ export default function LabelsPage() {
           </div>
         )}
 
+        {!batch && unitsState === "failed" && <p className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-sm text-rose-800">Couldn&apos;t load the piece codes, so printing is off. Reload the page.</p>}
         {batchErr && <p className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-sm text-rose-800">{batchErr}</p>}
         {batch && (
           <div className="rounded-2xl border border-brand bg-white p-3">
@@ -770,6 +838,10 @@ export default function LabelsPage() {
           </button>
         </div>
 
+        {logged && (
+          <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-900">{logged}</p>
+        )}
+
         {generating && (
           <p className="text-center text-xs text-slate-400">
             Generating QR codes… ({uniqueCodes.filter((s) => qrFor(s)).length}/{uniqueCodes.length})
@@ -794,6 +866,34 @@ export default function LabelsPage() {
           <p className="mt-1">Colour is printed as a word (thermal is black-and-white). QR encodes the piece's own code once it has one (re-stuck or newly stocked), else the size's SKU.</p>
         </div>
       </div>
+
+      {/* ---------- after printing: the answer puts the pieces into the store's stock ---------- */}
+      {ask && (
+        <div role="dialog" aria-modal="true" aria-labelledby="ask-title"
+             className="no-print fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-3 sm:items-center">
+          <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl">
+            <p id="ask-title" className="text-lg font-bold text-slate-900">Did the stickers print?</p>
+            <p className="mt-1 text-sm text-slate-600">
+              {ask.what} — <b>{ask.labels} sticker{ask.labels === 1 ? "" : "s"}</b>
+            </p>
+            <div className="mt-4 space-y-2">
+              <button autoFocus onClick={() => answer("store")} disabled={asking} className="btn btn-primary w-full px-4 py-3 disabled:opacity-50">
+                {asking ? "Saving…" : "Yes — add them to the store"}
+              </button>
+              <button onClick={() => answer("warehouse")} disabled={asking}
+                      className="min-h-[44px] w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 disabled:opacity-50">
+                Yes, but they stay in the warehouse
+              </button>
+              <button onClick={() => answer("none")} disabled={asking}
+                      className="min-h-[44px] w-full rounded-xl px-4 py-2.5 text-sm font-semibold text-slate-500 disabled:opacity-50">
+                No, nothing printed
+              </button>
+            </div>
+            {askErr && <p role="alert" className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-medium text-rose-800">{askErr}</p>}
+            <p className="mt-3 text-xs text-slate-500">A reprint is safe: pieces already in the store are not added again.</p>
+          </div>
+        </div>
+      )}
 
       {/* ---------- printable area (WYSIWYG preview) ---------- */}
       <div className="overflow-x-auto">

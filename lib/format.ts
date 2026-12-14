@@ -12,6 +12,9 @@ export function money(n: number | string | null | undefined): string {
   })}`;
 }
 
+/** A signed amount: a returned piece reads "− ₹650", not "₹-650". */
+export const signed = (n: number) => (n < 0 ? `− ${money(-n)}` : money(n));
+
 /** Human-friendly bill number derived from the sale id (e.g. VH-2026-0001). */
 export function billNo(id: number | string): string {
   return `VH-2026-${String(id).padStart(4, "0")}`;

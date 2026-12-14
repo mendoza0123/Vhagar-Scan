@@ -4,15 +4,16 @@ import { sql } from "@/lib/db";
 import { billNo, dayFilter } from "@/lib/format";
 import { normalizePhone } from "@/lib/phone";
 import { OFFER_SET } from "@/lib/offers";
-import { STORE_LOCATION, storeInfo } from "@/lib/store-mode";
-import { storeUser } from "@/lib/store-user";
+import { STORE_LOCATION } from "@/lib/store-mode";
+import { storeCheckout } from "@/lib/store-checkout";
 
 export const dynamic = "force-dynamic";
 
 type IncomingItem = { sku: string; qty: number; price: number; src: string };
 const SOURCES = ["rack", "carton", "display"];
 
-// POST /api/sales — atomic checkout through process_sale().
+// POST /api/sales — the store's bills go to storeCheckout(); the rest of this
+// handler is the booth: atomic checkout through process_sale().
 // Body: { items:[{sku,qty,price}], discount?, customer?, soldBy?, note? }
 export async function POST(req: NextRequest) {
   let body: any;
@@ -34,17 +35,11 @@ export async function POST(req: NextRequest) {
       },
       { status: 409 });
 
+  if (STORE_LOCATION) return storeCheckout(req, body);
+
   const rawItems: any[] = Array.isArray(body?.items) ? body.items : [];
-  // The store sells flat (store selling price, no offers, gifts or discount) —
-  // enforced here, whatever a screen sends.
-  const discount = STORE_LOCATION ? 0 : Math.max(0, Number(body?.discount) || 0);
-  let soldBy: string | null = body?.soldBy?.toString().trim() || null;
-  // the store: whoever is signed in sold it (middleware already required a login)
-  if (STORE_LOCATION) {
-    const u = await storeUser();
-    if (!u) return NextResponse.json({ error: "unauthorized", message: "Signed out — sign in again." }, { status: 401 });
-    soldBy = u.name;
-  }
+  const discount = Math.max(0, Number(body?.discount) || 0);
+  const soldBy: string | null = body?.soldBy?.toString().trim() || null;
   const note: string | null = body?.note?.toString().trim() || null;
   const customerName: string | null =
     body?.customer?.name?.toString().trim() || null;
@@ -59,9 +54,9 @@ export async function POST(req: NextRequest) {
       { error: "invalid_phone", message: "Enter a valid 10-digit mobile number." }, { status: 400 });
   const address: string | null = body?.customer?.address?.toString().trim() || null;
   const customerEmail: string | null = body?.customer?.email?.toString().trim() || null;
-  const channel: string | null = STORE_LOCATION ? "Retail Store" : body?.channel?.toString().trim() || null;
-  const freebie: string | null = STORE_LOCATION ? null : body?.freebie?.toString().trim() || null;
-  const offer: string | null = STORE_LOCATION ? null : body?.offer?.toString().trim() || null;
+  const channel: string | null = body?.channel?.toString().trim() || null;
+  const freebie: string | null = body?.freebie?.toString().trim() || null;
+  const offer: string | null = body?.offer?.toString().trim() || null;
   // Payment can be split ("cash + upi") — keep only known tokens, joined stably.
   const pmTokens = (body?.paymentMethod || "cash").toString().toLowerCase().split(/[^a-z]+/)
     .filter((t: string, i: number, a: string[]) => ["cash", "card", "upi", "other"].includes(t) && a.indexOf(t) === i);
@@ -101,19 +96,6 @@ export async function POST(req: NextRequest) {
     FROM variants WHERE variant_sku = ANY(${skus}::text[])`;
   const metaBySku = new Map(meta.map((m: any) => [m.variant_sku, m]));
 
-  // Store: every line is charged the store selling price (else the MRP), set here.
-  if (STORE_LOCATION) {
-    const info = await storeInfo(skus);
-    for (const it of items) {
-      const m: any = metaBySku.get(it.sku);
-      if (!m) continue; // reported as unknown_sku just below
-      const p = info.get(it.sku)?.price ?? (m.needs_price ? null : Number(m.price));
-      if (p == null || p <= 0) return NextResponse.json({ error: "needs_price", sku: it.sku }, { status: 400 });
-      it.price = p;
-      m.needs_price = false;
-    }
-  }
-
   for (const it of items) {
     const m = metaBySku.get(it.sku);
     if (!m) return NextResponse.json({ error: "unknown_sku", sku: it.sku }, { status: 400 });
@@ -126,7 +108,7 @@ export async function POST(req: NextRequest) {
   // practise mid-exhibition without polluting takings.
   const isTest = items.every((i) => i.sku.startsWith("VH-TEST"));
 
-  // One-time key per bill from the counter: a double tap or a retry after the
+  // One-time key per bill, when the screen sends one: a double tap or a retry after the
   // signal drops gets the SAME bill back instead of a second one (v28).
   const checkoutId: string | null =
     typeof body?.checkoutId === "string" && /^[A-Za-z0-9-]{8,64}$/.test(body.checkoutId) ? body.checkoutId : null;
@@ -138,18 +120,12 @@ export async function POST(req: NextRequest) {
     const finish = async (id: number) => {
       // nextval, not a row count — two counters billing at once must never be
       // handed the same number. Keeps the real series gapless despite test bills.
-      // The store has its own series (VRS-0001…), apart from the booth's VH-2026-…
-      let bill_no: string;
-      if (STORE_LOCATION && !isTest) {
-        const [{ no }] = await sql`SELECT next_bill_no(${STORE_LOCATION}) AS no`;
-        bill_no = no;
-      } else {
-        const [{ n }] = await sql`
-          SELECT nextval(${isTest ? "sales_test_seq" : "sales_bill_seq"}::regclass)::int AS n`;
-        bill_no = isTest
-          ? `VH-2026-Test${String(n).padStart(2, "0")}`
-          : `VH-2026-${String(n).padStart(4, "0")}`;
-      }
+      // (The store has its own series, VRS-0001… — see storeCheckout.)
+      const [{ n }] = await sql`
+        SELECT nextval(${isTest ? "sales_test_seq" : "sales_bill_seq"}::regclass)::int AS n`;
+      const bill_no = isTest
+        ? `VH-2026-Test${String(n).padStart(2, "0")}`
+        : `VH-2026-${String(n).padStart(4, "0")}`;
 
       // Deduct the sold pieces from the index STAFF SAID they came from (rack /
       // carton / display). Best-effort: a failure here never blocks the sale;
@@ -160,8 +136,7 @@ export async function POST(req: NextRequest) {
       // deducts nothing. Left as-is — guessing a carton instead would make THAT
       // box wrong, and the index only ever under-claims, never oversells.
       try {
-        // the box index (cartons / booth rack / display) is the warehouse's; the store has none
-        if (!STORE_LOCATION) await sql`UPDATE sales SET loc_taken = cartons_consume_src(${payload}::jsonb) WHERE id = ${id}`;
+        await sql`UPDATE sales SET loc_taken = cartons_consume_src(${payload}::jsonb) WHERE id = ${id}`;
       } catch {
         /* location index is a locator; the sale itself already succeeded */
       }
@@ -191,7 +166,7 @@ export async function POST(req: NextRequest) {
     // old way — nothing was written by the failed call, so this is safe
     const r = checkoutId
       ? await sql`
-        SELECT out_id, out_replay FROM process_sale_once(${checkoutId}, ${STORE_LOCATION ?? null}, ${payload}::jsonb, NULL,
+        SELECT out_id, out_replay FROM process_sale_once(${checkoutId}, NULL, ${payload}::jsonb, NULL,
           ${discount}, ${customerName}, ${customerPhone}, ${paymentMethod}, ${soldBy}, ${note})`
           .then((rows: any[]) => rows[0])
           .catch((e: any) => { if (e?.code === "42883") return null; throw e; })
@@ -203,12 +178,7 @@ export async function POST(req: NextRequest) {
       }
       return await finish(Number(r.out_id));
     }
-    // the store sells ITS stock (process_sale_at books the sale + stock + ledger there)
-    const rows = STORE_LOCATION
-      ? await sql`
-      SELECT process_sale_at(${STORE_LOCATION}, ${payload}::jsonb, NULL, ${discount}, ${customerName},
-                             ${customerPhone}, ${paymentMethod}, ${soldBy}, ${note}) AS id`
-      : await sql`
+    const rows = await sql`
       SELECT process_sale(
         ${payload}::jsonb,
         NULL,
@@ -234,10 +204,7 @@ export async function POST(req: NextRequest) {
     if (isOversell) {
       // Return current stock for the cart so the client can show exactly
       // which lines are short, and keep the cart intact for a retry.
-      // the store's own count when selling at the store
-      const stock = STORE_LOCATION
-        ? Array.from((await storeInfo(skus)).entries()).map(([variant_sku, i]) => ({ variant_sku, qty_on_hand: i.here }))
-        : await sql`
+      const stock = await sql`
         SELECT variant_sku, qty_on_hand
         FROM variants WHERE variant_sku = ANY(${skus}::text[])`;
       return NextResponse.json(

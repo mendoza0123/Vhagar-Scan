@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { unstable_noStore as noStore } from "next/cache";
 import { sql } from "@/lib/db";
-import { money, billNo as deriveBillNo, billDateTime } from "@/lib/format";
+import { money, signed, billNo as deriveBillNo, billDateTime } from "@/lib/format";
 import { STORE_LOCATION } from "@/lib/store-mode";
 import ReceiptActions from "./ReceiptActions";
 
@@ -13,8 +13,8 @@ export const dynamic = "force-dynamic";
 
 type Item = { name: string; size: string; hsn: string | null; qty: number; unit_price: number; line_total: number };
 
-const payLabel = (pm: string | null) =>
-  (pm || "cash").split(/[^a-z]+/i).filter(Boolean)
+const payLabel = (pm: string | null, creditUsed: number) =>
+  pm === "none" ? (creditUsed > 0 ? "Credit note" : "Exchange") : (pm || "cash").split(/[^a-z]+/i).filter(Boolean)
     .map((t) => ({ cash: "Cash", card: "Card", upi: "UPI", other: "Other" } as Record<string, string>)[t.toLowerCase()] ?? t)
     .join(" + ");
 
@@ -29,7 +29,12 @@ export default async function ReceiptPage({ params, searchParams }: {
   const rows = (await sql`
     SELECT s.id, s.bill_no, s.subtotal::float8 AS subtotal, s.discount::float8 AS discount, s.total::float8 AS total,
            s.payment_method, s.customer_name, s.customer_phone, s.sold_by, s.status, s.created_at,
-           l.address, l.bill_hours, l.bill_terms
+           l.address, l.bill_hours, l.bill_terms,
+           s.credit_used::float8 AS credit_used, s.credit_issued::float8 AS credit_issued,
+           (SELECT o.bill_no FROM sales o WHERE o.id = s.exchange_of) AS exchange_no,
+           (SELECT c.note_no FROM store_credit_uses u JOIN store_credit_notes c ON c.id = u.credit_id WHERE u.sale_id = s.id LIMIT 1) AS used_no,
+           (SELECT c.note_no FROM store_credit_notes c WHERE c.sale_id = s.id LIMIT 1) AS given_no,
+           (SELECT to_char(c.valid_until, 'DD Mon YYYY') FROM store_credit_notes c WHERE c.sale_id = s.id LIMIT 1) AS given_till
     FROM sales s JOIN locations l ON l.code = s.location
     WHERE s.id = ${id} AND s.location = ${loc}`) as any[];
   const sale = rows[0];
@@ -39,7 +44,7 @@ export default async function ReceiptPage({ params, searchParams }: {
     FROM sale_items WHERE sale_id = ${id} ORDER BY id`) as Item[];
 
   const no = sale.bill_no ?? deriveBillNo(sale.id);
-  const pieces = items.reduce((n, l) => n + l.qty, 0);
+  const pieces = items.reduce((n, l) => n + Math.max(l.qty, 0), 0);
   const terms: string[] = (sale.bill_terms || "").split("\n").map((t: string) => t.trim()).filter(Boolean);
 
   return (
@@ -66,6 +71,7 @@ export default async function ReceiptPage({ params, searchParams }: {
         <p className="text-center text-[12px] font-bold">{sale.status === "void" ? "VOID — CANCELLED BILL" : "CASH BILL"}</p>
         <Row l="Bill" r={no} bold />
         <Row l="Date" r={billDateTime(sale.created_at)} />
+        {sale.exchange_no && <Row l="Exchange of" r={sale.exchange_no} bold />}
         {sale.sold_by && <Row l="Sold by" r={sale.sold_by} />}
         {sale.customer_name && <Row l="Customer" r={sale.customer_name} />}
         {sale.customer_phone && <Row l="Mobile" r={sale.customer_phone} />}
@@ -77,25 +83,33 @@ export default async function ReceiptPage({ params, searchParams }: {
         <Rule thin />
         {items.map((l, i) => (
           <div key={i} className="mb-1.5 break-inside-avoid">
-            <p className="font-bold">{l.name}</p>
+            <p className="font-bold">{l.qty < 0 ? "RETURNED " : ""}{l.name}</p>
             <div className="flex">
               <span className="flex-1">
                 Size {l.size}{l.hsn ? ` · HSN ${l.hsn}` : ""}<br />
-                {l.qty} × {money(l.unit_price)}
+                {l.qty < 0 ? `− ${-l.qty}` : l.qty} × {money(l.unit_price)}
               </span>
-              <span className="w-[16mm] self-end text-right tabular-nums">{money(l.line_total)}</span>
+              <span className="w-[16mm] self-end text-right tabular-nums">{signed(l.line_total)}</span>
             </div>
           </div>
         ))}
 
         <Rule />
-        <Row l={`Items (${pieces} pc${pieces === 1 ? "" : "s"})`} r={money(sale.subtotal)} />
+        <Row l={`Items (${pieces} pc${pieces === 1 ? "" : "s"})`} r={signed(sale.subtotal)} />
         {sale.discount > 0 && <Row l="Discount" r={`− ${money(sale.discount)}`} />}
+        {sale.credit_used > 0 && <Row l={`Credit note ${sale.used_no}`} r={`− ${money(sale.credit_used)}`} />}
         <div className="mt-1 flex items-baseline justify-between border-y-2 border-black py-1">
           <span className="text-[13px] font-bold">TOTAL</span>
           <span className="text-[18px] font-bold tabular-nums">{money(sale.total)}</span>
         </div>
-        <Row l="Paid by" r={payLabel(sale.payment_method)} />
+        <Row l="Paid by" r={payLabel(sale.payment_method, sale.credit_used)} />
+        {sale.credit_issued > 0 && sale.given_no && (
+          <div className="mt-2 border-2 border-black px-2 py-1.5 text-center">
+            <p className="text-[10px] font-bold">CREDIT NOTE</p>
+            <p className="text-[15px] font-bold">{sale.given_no} · {money(sale.credit_issued)}</p>
+            <p className="text-[10px]">Use it at this store by {sale.given_till}</p>
+          </div>
+        )}
 
         <Rule />
         <p className="text-[10px] font-bold">TERMS</p>

@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ScanBarcode, ReceiptText, ArrowRight, IndianRupee, Receipt, Package, Truck } from "lucide-react";
+import { ScanBarcode, ReceiptText, ArrowRight, IndianRupee, Receipt, Package, Truck, Repeat } from "lucide-react";
 import { sql } from "@/lib/db";
 import { money } from "@/lib/format";
 import { STORE_LOCATION } from "@/lib/store-mode";
@@ -24,7 +24,8 @@ async function load() {
           AND (t.created_at AT TIME ZONE 'Asia/Kolkata')::date = (now() AT TIME ZONE 'Asia/Kolkata')::date) AS moved_in_today`) as any[];
   const recent = (await sql`
     SELECT id, bill_no, customer_name, total::float8 AS total, sold_by,
-           to_char(created_at AT TIME ZONE 'Asia/Kolkata', 'HH24:MI') AS at,
+           to_char(created_at AT TIME ZONE 'Asia/Kolkata',
+             CASE WHEN (created_at AT TIME ZONE 'Asia/Kolkata')::date = (now() AT TIME ZONE 'Asia/Kolkata')::date THEN 'HH24:MI' ELSE 'DD Mon' END) AS at,
            (SELECT COALESCE(SUM(qty), 0)::int FROM sale_items si WHERE si.sale_id = s.id) AS pcs
     FROM sales s
     WHERE location = ${loc} AND status = 'completed' AND NOT is_test
@@ -40,7 +41,7 @@ export default async function StoreHome({ userName }: { userName: string }) {
     { label: "Sales today", value: money(k.sales_today), Icon: IndianRupee },
     { label: "Bills today", value: String(k.bills_today), Icon: Receipt },
     { label: "Pieces in store", value: k.pcs.toLocaleString("en-IN"), sub: `${k.sizes} sizes`, Icon: Package },
-    { label: "Moved in today", value: k.moved_in_today.toLocaleString("en-IN"), sub: "from the warehouse", Icon: Truck },
+    { label: "Added today", value: k.moved_in_today.toLocaleString("en-IN"), sub: "pieces from printed stickers", Icon: Truck },
   ];
 
   return (
@@ -115,6 +116,8 @@ export default async function StoreHome({ userName }: { userName: string }) {
               <div className="mt-3 space-y-2">
                 {[
                   { href: "/counter", label: "Bill a customer", sub: "Scan tags at the counter", Icon: ScanBarcode },
+                  { href: "/exchange", label: "Exchange a piece", sub: "Scan its tag or find the bill", Icon: Repeat },
+                  { href: "/inventory", label: "Check the stock", sub: "Sizes in store, scan a tag", Icon: Package },
                   { href: "/bills", label: "Find a bill", sub: "Today, yesterday or any day", Icon: ReceiptText },
                 ].map(({ href, label, sub, Icon }) => (
                   <Link key={href} href={href}
@@ -131,8 +134,8 @@ export default async function StoreHome({ userName }: { userName: string }) {
             </div>
             {k.pcs === 0 && (
               <p className="rounded-2xl border border-store-clay/40 bg-store-sunken p-4 text-sm leading-relaxed">
-                <b className="font-semibold">The store has no stock yet.</b> Pieces arrive when a re-stuck product is moved from the
-                warehouse — QR Labels → &ldquo;Move to Vhagar Retail Store&rdquo;, or IMS → Stock → Move stock.
+                <b className="font-semibold">The store has no stock yet.</b> Pieces arrive by themselves when their stickers are
+                printed (QR Labels → Print).
               </p>
             )}
           </section>

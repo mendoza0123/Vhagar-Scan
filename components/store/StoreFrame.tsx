@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { signOut } from "@/auth";
-import { storeUser } from "@/lib/store-user";
+import { storeUser, isManager } from "@/lib/store-user";
 import { lexend } from "@/components/store/fonts";
 import StoreShell from "@/components/store/StoreShell";
 
@@ -15,7 +15,7 @@ export default async function StoreFrame({ children }: { children: React.ReactNo
   if (!u) redirect("/login");
   return (
     <div className={lexend.variable}>
-      <StoreShell user={{ name: u.name, role: u.role }} storeName="Vhagar Retail Store · Kalher" signOutAction={signOutAction}>
+      <StoreShell user={{ name: u.name, role: u.role, manager: isManager(u) }} storeName="Vhagar Retail Store · Kalher" signOutAction={signOutAction}>
         {children}
       </StoreShell>
     </div>

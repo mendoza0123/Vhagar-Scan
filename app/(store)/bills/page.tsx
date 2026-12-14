@@ -10,7 +10,9 @@ export const dynamic = "force-dynamic";
 // Store bills: one day at a time (today by default), or a search across all of the
 // store's bills. Only this store's bills — the booth's are never shown here.
 type Row = { id: number; bill_no: string; customer_name: string | null; customer_phone: string | null; sold_by: string | null;
-  payment_method: string | null; total: number; status: string; at: string; day: string; pcs: number };
+  payment_method: string | null; total: number; status: string; exchange: boolean; at: string; day: string; pcs: number };
+
+const Tag = () => <span className="ml-2 inline-block rounded-full bg-amber-100 px-2 py-0.5 font-sans text-[11px] font-semibold text-amber-900">Exchange</span>;
 
 export default async function BillsPage({ searchParams }: { searchParams: { date?: string; q?: string } }) {
   const loc = STORE_LOCATION!;
@@ -20,17 +22,17 @@ export default async function BillsPage({ searchParams }: { searchParams: { date
   const like = `%${q}%`;
   const rows = (q.length >= 2
     ? await sql`
-        SELECT s.id, s.bill_no, s.customer_name, s.customer_phone, s.sold_by, s.payment_method, s.total::float8 AS total, s.status,
+        SELECT s.id, s.bill_no, s.customer_name, s.customer_phone, s.sold_by, s.payment_method, s.total::float8 AS total, s.status, s.exchange_of IS NOT NULL AS exchange,
                to_char(s.created_at AT TIME ZONE 'Asia/Kolkata', 'HH24:MI') AS at,
                to_char(s.created_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon') AS day,
                (SELECT COALESCE(SUM(qty), 0)::int FROM sale_items si WHERE si.sale_id = s.id) AS pcs
         FROM sales s
         WHERE s.location = ${loc} AND NOT s.is_test
-          AND (s.bill_no ILIKE ${like} OR s.customer_name ILIKE ${like} OR s.customer_phone ILIKE ${like}
+          AND (s.bill_no ILIKE ${like} OR s.prev_bill_no ILIKE ${like} OR s.customer_name ILIKE ${like} OR s.customer_phone ILIKE ${like}
                OR EXISTS (SELECT 1 FROM sale_items si WHERE si.sale_id = s.id AND (si.name ILIKE ${like} OR si.variant_sku ILIKE ${like})))
         ORDER BY s.id DESC LIMIT 200`
     : await sql`
-        SELECT s.id, s.bill_no, s.customer_name, s.customer_phone, s.sold_by, s.payment_method, s.total::float8 AS total, s.status,
+        SELECT s.id, s.bill_no, s.customer_name, s.customer_phone, s.sold_by, s.payment_method, s.total::float8 AS total, s.status, s.exchange_of IS NOT NULL AS exchange,
                to_char(s.created_at AT TIME ZONE 'Asia/Kolkata', 'HH24:MI') AS at,
                to_char(s.created_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon') AS day,
                (SELECT COALESCE(SUM(qty), 0)::int FROM sale_items si WHERE si.sale_id = s.id) AS pcs
@@ -105,12 +107,12 @@ export default async function BillsPage({ searchParams }: { searchParams: { date
                 <tbody className="divide-y divide-store-line">
                   {rows.map((r) => (
                     <tr key={r.id} className={`hover:bg-store-canvas ${r.status !== "completed" ? "text-store-muted line-through" : ""}`}>
-                      <td className="px-4 py-3"><Link href={`/sale/${r.id}`} className="font-mono text-xs font-semibold text-store-nomad hover:underline">{r.bill_no}</Link></td>
+                      <td className="px-4 py-3"><Link href={`/sale/${r.id}`} className="font-mono text-xs font-semibold text-store-nomad hover:underline">{r.bill_no}</Link>{r.exchange && <Tag />}</td>
                       <td className="px-4 py-3 tabular-nums text-store-muted">{q ? `${r.day}, ` : ""}{r.at}</td>
                       <td className="max-w-[14rem] truncate px-4 py-3">{r.customer_name || "—"}</td>
                       <td className="px-4 py-3 tabular-nums text-store-muted">{r.customer_phone || "—"}</td>
                       <td className="px-4 py-3 text-store-muted">{r.sold_by || "—"}</td>
-                      <td className="px-4 py-3 capitalize text-store-muted">{r.payment_method || "—"}</td>
+                      <td className="px-4 py-3 capitalize text-store-muted">{r.payment_method === "none" ? "Nothing due" : r.payment_method || "—"}</td>
                       <td className="px-4 py-3 text-right tabular-nums">{r.pcs}</td>
                       <td className="px-4 py-3 text-right font-semibold tabular-nums">{money(r.total)}</td>
                     </tr>
@@ -124,7 +126,7 @@ export default async function BillsPage({ searchParams }: { searchParams: { date
                 <li key={r.id}>
                   <Link href={`/sale/${r.id}`} className={`flex items-center gap-3 rounded-2xl border border-store-line bg-store-panel p-4 ${r.status !== "completed" ? "opacity-60" : ""}`}>
                     <span className="min-w-0 flex-1">
-                      <span className="block font-mono text-xs font-semibold text-store-nomad">{r.bill_no}</span>
+                      <span className="block font-mono text-xs font-semibold text-store-nomad">{r.bill_no}{r.exchange && <Tag />}</span>
                       <span className="block truncate text-sm font-medium">{r.customer_name || "—"}</span>
                       <span className="block text-xs text-store-muted">{q ? `${r.day}, ` : ""}{r.at} · {r.pcs} pcs · {r.sold_by || "—"}</span>
                     </span>

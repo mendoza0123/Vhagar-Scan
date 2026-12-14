@@ -7,7 +7,9 @@ import { Camera, X, Printer } from "lucide-react";
 import { money } from "@/lib/format";
 import { normalizePhone } from "@/lib/phone";
 import { OFFER_SET } from "@/lib/offers";
+import type { CreditNote } from "@/lib/exchange";
 import { PageHeader, useStoreUser } from "@/components/store/StoreShell";
+import { COUNTER_KEY as SAVE_KEY, type CreditInBill, type ExchangeInBill } from "@/components/store/counter-bill";
 
 // The store counter: a PC (or tablet) with a handheld scanner. Scanner-first —
 // a scanner types the code and presses Enter, so the scan box is always ready,
@@ -25,7 +27,6 @@ type Pay = "cash" | "card" | "upi" | "other";
 const PAYS: { k: Pay; label: string }[] = [
   { k: "cash", label: "Cash" }, { k: "upi", label: "UPI" }, { k: "card", label: "Card" }, { k: "other", label: "Other" },
 ];
-const SAVE_KEY = "vhagar.counter.v1"; // the bill in progress survives a refresh or a dead hotspot
 // phone/tablet camera (same scanner as the sell screen); client-only
 const Scanner = dynamic(() => import("@/app/sell/Scanner"), { ssr: false });
 const REARM_GAP_MS = 800; // a tag must leave the frame this long before it counts again
@@ -44,10 +45,19 @@ export default function CounterPage() {
   const [email, setEmail] = useState("");
   const [pays, setPays] = useState<Pay[]>(["cash"]);
   // the signed-in person is who bills (the server enforces the same)
-  const { name: soldBy } = useStoreUser();
+  const { name: soldBy, manager } = useStoreUser();
   const [status, setStatus] = useState<"idle" | "charging">("idle");
   const [note, setNote] = useState<{ tone: "ok" | "warn" | "err"; text: string } | null>(null);
-  const [done, setDone] = useState<{ id: number; bill_no: string; total: number } | null>(null);
+  const [done, setDone] = useState<{ id: number; bill_no: string; total: number; credit_note?: { no: string; amount: number; valid_until: string } | null } | null>(null);
+  // an exchange brought over from the Exchange page, and a credit note being spent
+  const [exchange, setExchange] = useState<ExchangeInBill | null>(null);
+  const [credit, setCredit] = useState<CreditInBill | null>(null);
+  const [creditText, setCreditText] = useState("");
+  const [offers, setOffers] = useState<CreditNote[]>([]); // open credit notes of this mobile number
+  // outside exchange hours: what the manager is asked, and their sign-in on a cashier's counter
+  const [gate, setGate] = useState<string | null>(null);
+  const [gateErr, setGateErr] = useState<string | null>(null);
+  const [mgr, setMgr] = useState({ email: "", password: "" });
   const [recent, setRecent] = useState<Recent[]>([]);
   const [today, setToday] = useState<{ count: number; total: number } | null>(null);
   const [hydrated, setHydrated] = useState(false);
@@ -57,6 +67,11 @@ export default function CounterPage() {
   // even after a refresh) sends the same key, so the server never bills twice.
   // Cleared only when the bill goes through or is emptied.
   const [ckey, setCkey] = useState<string | null>(null);
+  // sent, and no answer (yet): the bill may already exist, so it must not change before the
+  // same request is answered — a piece added now would leave the shop unbilled
+  const [unsure, setUnsure] = useState(false);
+  const lockRef = useRef(false);
+  lockRef.current = unsure;
   const camSeen = useRef<Map<string, { lastSeen: number; armed: boolean }>>(new Map());
   const cartRef = useRef<Line[]>([]);
   cartRef.current = cart;
@@ -68,16 +83,16 @@ export default function CounterPage() {
   useEffect(() => {
     try {
       const s = JSON.parse(localStorage.getItem(SAVE_KEY) || "null");
-      if (s) { setCart(s.cart || []); setName(s.name || ""); setPhone(s.phone || ""); setEmail(s.email || ""); setPays(s.pays?.length ? s.pays : ["cash"]); setCkey(s.ckey || null); }
+      if (s) { setCart(s.cart || []); setName(s.name || ""); setPhone(s.phone || ""); setEmail(s.email || ""); setPays(s.pays?.length ? s.pays : ["cash"]); setCkey(s.ckey || null); setUnsure(!!s.unsure && !!s.ckey); setExchange(s.exchange || null); setCredit(s.credit || null); }
     } catch { /* first visit */ }
     setHydrated(true);
   }, []);
   useEffect(() => {
     if (!hydrated) return;
-    try { localStorage.setItem(SAVE_KEY, JSON.stringify({ cart, name, phone, email, pays, ckey })); } catch { /* full */ }
-  }, [cart, name, phone, email, pays, ckey, hydrated]);
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify({ cart, name, phone, email, pays, ckey, exchange, credit, unsure })); } catch { /* full */ }
+  }, [cart, name, phone, email, pays, ckey, exchange, credit, unsure, hydrated]);
   // an emptied bill is a new bill
-  useEffect(() => { if (hydrated && cart.length === 0) setCkey(null); }, [cart.length, hydrated]);
+  useEffect(() => { if (hydrated && cart.length === 0 && !exchange) { setCkey(null); setUnsure(false); } }, [cart.length, exchange, hydrated]);
 
   const loadRecent = useCallback(() => {
     fetch("/api/sales?date=today", { cache: "no-store" })
@@ -94,12 +109,15 @@ export default function CounterPage() {
   const addCode = useCallback(async (raw: string): Promise<boolean> => {
     const code = raw.trim().toUpperCase();
     if (!code) return false;
+    const locked = () => { if (lockRef.current) say("warn", "Not added — finish this bill first, then scan it again."); return lockRef.current; };
+    if (locked()) return true;
     if (/CTN-?\d/.test(code)) { say("warn", "That's a carton label, not a garment."); return true; }
     try {
       const res = await fetch(`/api/variants/${encodeURIComponent(code)}`, { cache: "no-store" });
       if (res.status === 404) { say("warn", `Unknown tag: ${code}`); return false; }
       if (!res.ok) throw new Error();
       const v = await res.json();
+      if (locked()) return true; // Charge was pressed while this tag was being looked up
       // every piece has its own code: the same sticker twice is one piece
       if (v.unit_code && cartRef.current.some((l) => l.units.includes(v.unit_code))) {
         say("warn", "Already scanned — that sticker is in the bill.");
@@ -159,18 +177,24 @@ export default function CounterPage() {
 
   // ---- totals ----
   const pieces = cart.reduce((n, l) => n + l.qty, 0);
-  const total = cart.reduce((s, l) => s + l.price * l.qty, 0);
+  const goods = cart.reduce((s, l) => s + l.price * l.qty, 0);
+  const returned = exchange ? exchange.lines.reduce((s, l) => s + l.price * l.qty, 0) : 0;
+  const net = goods - returned;                                        // what the pieces come to
+  const creditUsed = credit ? Math.min(credit.balance, Math.max(net, 0)) : 0;
+  const total = Math.max(net, 0) - creditUsed;                         // money to take now
+  const given = Math.max(-net, 0);                                     // goes on a credit note, never cash
   const short = cart.filter((l) => l.qty > l.stock);
   const unpriced = cart.filter((l) => l.needs_price || l.price <= 0);
   const phoneOk = normalizePhone(phone) !== null;
   const nameOk = name.trim().length >= 2;
   const blocker =
-    cart.length === 0 ? "Scan a tag to start"
+    cart.length === 0 && !exchange ? "Scan a tag to start"
     : unpriced.length ? `${unpriced.length} item${unpriced.length > 1 ? "s have" : " has"} no store price`
     : short.length ? `${short.length} item${short.length > 1 ? "s are" : " is"} over the store's stock`
     : !soldBy.trim() ? "Sign in again"
     : !nameOk ? "Enter the customer's name"
     : !phoneOk ? "Enter a valid 10-digit mobile"
+    : credit && creditUsed === 0 ? "Nothing to pay — remove the credit note"
     : null;
   const canCharge = blocker === null && status === "idle";
 
@@ -183,19 +207,45 @@ export default function CounterPage() {
     }));
   const togglePay = (k: Pay) =>
     setPays((cur) => (cur.includes(k) ? (cur.length > 1 ? cur.filter((x) => x !== k) : cur) : [...cur, k]));
-  const clearBill = () => { setCart([]); setName(""); setPhone(""); setEmail(""); setPays(["cash"]); setNote(null); focusScan(); };
+  // ---- credit notes: the ones this mobile number has, or one typed in ----
+  const mobile = normalizePhone(phone);
+  useEffect(() => {
+    setOffers([]);
+    if (!mobile) return;
+    let off = false;
+    fetch(`/api/credit-notes?q=${mobile}`, { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : { notes: [] }))
+      .then((d) => { if (!off) setOffers((d.notes as CreditNote[]).filter((c) => c.state === "open" && c.customer_phone === mobile)); })
+      .catch(() => { /* it can still be typed */ });
+    return () => { off = true; };
+  }, [mobile]);
+  const useNote = (c: CreditNote) => { setCredit({ note_no: c.note_no, balance: c.balance, valid_until: c.valid_until }); setCreditText(""); setNote(null); };
+  async function findNote() {
+    const t = creditText.trim().toUpperCase();
+    if (!t) return;
+    const no = /^\d+$/.test(t) ? `VCN-${t.padStart(4, "0")}` : t;
+    try {
+      const r = await fetch(`/api/credit-notes?q=${encodeURIComponent(no)}`, { cache: "no-store" });
+      const c = ((await r.json()).notes as CreditNote[] | undefined)?.find((x) => x.note_no === no);
+      if (!c) { say("err", `No credit note ${no} at this store.`); return; }
+      if (c.state !== "open") { say("err", `${no} ${c.state === "used" ? "is already used up" : c.state === "expired" ? `expired on ${c.valid_until}` : "was cancelled"}.`); return; }
+      useNote(c);
+    } catch { say("err", "No signal — credit note not checked. Try again."); }
+  }
+
+  const clearBill = () => { setExchange(null); setCredit(null); setCreditText(""); setCart([]); setName(""); setPhone(""); setEmail(""); setPays(["cash"]); setNote(null); focusScan(); };
 
   // ---- charge ----
-  async function charge() {
+  async function charge(approval?: { approve: true } | { approval: { email: string; password: string } }) {
     if (!canCharge) return;
     setStatus("charging");
     setNote(null);
+    setGateErr(null);
     const key = ckey ?? (crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`);
-    if (!ckey) {
-      setCkey(key);
-      // saved before the request leaves, so a refresh mid-request still retries with it
-      try { localStorage.setItem(SAVE_KEY, JSON.stringify({ cart, name, phone, email, pays, ckey: key })); } catch { /* full */ }
-    }
+    setCkey(key);
+    setUnsure(true);
+    // saved before the request leaves, so a refresh mid-request still retries the same bill
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify({ cart, name, phone, email, pays, ckey: key, exchange, credit, unsure: true })); } catch { /* full */ }
     try {
       const res = await fetch("/api/sales", {
         method: "POST",
@@ -204,6 +254,9 @@ export default function CounterPage() {
           checkoutId: key,
           offerSet: OFFER_SET,
           items: cart.map((l) => ({ sku: l.sku, qty: l.qty, price: l.price, src: "rack", units: l.units })),
+          exchange: exchange ? { of: exchange.of, returns: exchange.lines.map((l) => ({ item: l.item, qty: l.qty, codes: l.codes })) } : null,
+          creditNote: credit?.note_no ?? null,
+          ...approval,
           discount: 0, offer: null, freebie: null,
           soldBy: soldBy.trim(),
           paymentMethod: pays.join(" + "),
@@ -212,15 +265,19 @@ export default function CounterPage() {
         }),
       });
       const d = await res.json().catch(() => ({}));
+      if (res.status < 500) setUnsure(false); // answered: it went through, or it didn't
       if (res.status === 201) {
         // a replay = the first try had already gone through: show THAT bill
-        setDone({ id: d.id, bill_no: d.bill_no ?? `Bill #${d.id}`, total: d.total ?? total });
+        setDone({ id: d.id, bill_no: d.bill_no ?? `Bill #${d.id}`, total: d.total ?? total, credit_note: d.credit_note });
+        setGate(null); setMgr({ email: "", password: "" }); setExchange(null); setCredit(null); setCreditText(""); setOffers([]);
         setCart([]); setName(""); setPhone(""); setEmail(""); setPays(["cash"]); setCkey(null);
         if (d.replay) say("ok", "That bill had already gone through — it was not charged twice.");
         loadRecent();
         return;
       }
-      if (res.status === 409 && d.error === "in_progress") { say("warn", d.message); return; }
+      // exchange outside its hours: the manager is asked; a wrong password stays in that box
+      if (d.error === "exchange_window") { setGate(d.message); return; }
+      if (approval) { if (["bad_login", "manager_only", "too_many"].includes(d.error)) { setGateErr(d.message); return; } setGate(null); }
       if (res.status === 409 && d.error === "oversell") {
         const by = new Map<string, number>((d.stock || []).map((r: any) => [r.variant_sku, r.qty_on_hand]));
         setCart((prev) => prev.map((l) => ({ ...l, stock: by.get(l.sku) ?? l.stock })));
@@ -242,7 +299,8 @@ export default function CounterPage() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "F2") { e.preventDefault(); scanRef.current?.focus(); return; }
-      if (e.key === "F9") { e.preventDefault(); charge(); return; }
+      if (e.key === "F9") { e.preventDefault(); if (!gate && !done) charge(); return; }
+      if (gate) { if (e.key === "Escape") { setGate(null); setGateErr(null); } return; }
       if (e.key === "Escape") { setFound([]); if (done) { setDone(null); focusScan(); } return; }
       if (done && e.key === "Enter") { e.preventDefault(); setDone(null); focusScan(); return; }
       // a scanner (or typing) with nothing focused goes into the scan box
@@ -267,7 +325,7 @@ export default function CounterPage() {
         subtitle={`Billing as ${soldBy || "—"} · flat store prices`}
         actions={today && (
           <span className="rounded-full border border-store-line bg-store-panel px-3 py-1.5 text-sm">
-            Today <b>{today.count}</b> bills · <b className="tabular-nums">{money(today.total)}</b>
+            Today <b>{today.count}</b> bill{today.count === 1 ? "" : "s"} · <b className="tabular-nums">{money(today.total)}</b>
           </span>
         )}
       />
@@ -322,7 +380,7 @@ export default function CounterPage() {
             {note && <p className={`rounded-lg border px-3 py-2.5 text-sm font-medium ${noteCls}`}>{note.text}</p>}
           </div>
 
-          <div className="overflow-hidden rounded-xl border border-store-line bg-store-panel">
+          <fieldset disabled={unsure} className="min-w-0 overflow-hidden rounded-xl border border-store-line bg-store-panel">
             <table className="w-full text-sm">
               <thead className="bg-store-sunken text-left text-xs uppercase tracking-wide text-store-muted">
                 <tr>
@@ -334,8 +392,26 @@ export default function CounterPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-store-line">
+                {exchange?.lines.map((l) => (
+                  <tr key={`ret-${l.item}`} className="bg-amber-50/70">
+                    <td className="px-4 py-3">
+                      <p className="font-semibold">{l.name} <span className="font-normal text-store-muted">· {l.size}</span></p>
+                      <p className="text-xs font-semibold text-amber-800">Coming back · from {exchange.bill_no}</p>
+                    </td>
+                    <td className="px-2 py-3 text-right tabular-nums">{money(l.price)}</td>
+                    <td className="px-2 py-3 text-center text-base font-semibold tabular-nums">−{l.qty}</td>
+                    <td className="px-4 py-3 text-right font-semibold tabular-nums text-amber-900">− {money(l.price * l.qty)}</td>
+                    <td className="px-2 py-3 text-center">
+                      <button onClick={() => setExchange((x) => { const lines = x?.lines.filter((y) => y.item !== l.item) ?? []; return x && lines.length ? { ...x, lines } : null; })}
+                              aria-label={`Keep ${l.name} ${l.size} — not coming back`}
+                              className="h-10 w-10 rounded-lg text-store-muted hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300">✕</button>
+                    </td>
+                  </tr>
+                ))}
                 {cart.length === 0 ? (
-                  <tr><td colSpan={5} className="px-4 py-14 text-center text-store-muted">Scan a tag to start a bill.</td></tr>
+                  <tr><td colSpan={5} className={`px-4 text-center text-store-muted ${exchange ? "py-8" : "py-14"}`}>
+                    {exchange ? "Scan the new pieces — or finish now to give a credit note." : "Scan a tag to start a bill."}
+                  </td></tr>
                 ) : cart.map((l) => {
                   const over = l.qty > l.stock;
                   return (
@@ -366,7 +442,7 @@ export default function CounterPage() {
                 })}
               </tbody>
             </table>
-          </div>
+          </fieldset>
           <p className="hidden text-xs text-store-muted lg:block">
             Flat store prices — no offers or discounts. <kbd className="rounded border border-store-line bg-store-panel px-1">F2</kbd> scan box ·{" "}
             <kbd className="rounded border border-store-line bg-store-panel px-1">F9</kbd> charge · <kbd className="rounded border border-store-line bg-store-panel px-1">Esc</kbd> close
@@ -375,6 +451,7 @@ export default function CounterPage() {
 
         {/* ---------- right: customer, payment, total ---------- */}
         <aside className="space-y-3 lg:sticky lg:top-4 lg:self-start">
+          <fieldset disabled={unsure} className="min-w-0 space-y-3">
           <div className="space-y-3 rounded-xl border border-store-line bg-store-panel p-4">
             <p className="text-xs font-semibold uppercase tracking-wide text-store-muted">Customer</p>
             <label className="block text-sm">
@@ -392,7 +469,34 @@ export default function CounterPage() {
             </label>
           </div>
 
-          <div className="rounded-xl border border-store-line bg-store-panel p-4">
+          {(credit || offers.length > 0 || net > 0) && (
+            <div className="space-y-2 rounded-xl border border-store-line bg-store-panel p-4">
+              <p className="text-xs font-semibold uppercase tracking-wide text-store-muted">Credit note <span className="font-normal normal-case">(if the customer has one)</span></p>
+              {credit ? (
+                <div className="flex items-center justify-between gap-2 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+                  <span><b className="font-mono">{credit.note_no}</b> · {money(credit.balance)} · till {credit.valid_until}</span>
+                  <button onClick={() => setCredit(null)} aria-label="Remove the credit note" className="h-9 w-9 shrink-0 rounded-lg hover:bg-emerald-100">✕</button>
+                </div>
+              ) : (
+                <>
+                  {offers.map((c) => (
+                    <button key={c.note_no} onClick={() => useNote(c)} disabled={net <= 0}
+                            className="flex min-h-[44px] w-full items-center justify-between gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-left text-sm text-emerald-900 disabled:opacity-50">
+                      <span><b className="font-mono">{c.note_no}</b> · till {c.valid_until}</span>
+                      <b className="tabular-nums">Use {money(c.balance)}</b>
+                    </button>
+                  ))}
+                  <form onSubmit={(e) => { e.preventDefault(); findNote(); }} className="flex gap-2">
+                    <label htmlFor="cn" className="sr-only">Credit note number</label>
+                    <input id="cn" value={creditText} onChange={(e) => setCreditText(e.target.value)} placeholder="VCN-0001" autoComplete="off" className={input} />
+                    <button disabled={!creditText.trim()} className="h-11 rounded-lg border border-store-line px-4 text-sm font-semibold hover:bg-store-sunken disabled:opacity-40">Use</button>
+                  </form>
+                </>
+              )}
+            </div>
+          )}
+
+          <div className={`rounded-xl border border-store-line bg-store-panel p-4 ${total === 0 && (exchange || credit) ? "hidden" : ""}`}>
             <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-store-muted">Payment <span className="font-normal normal-case">(tap two to split)</span></p>
             <div className="grid grid-cols-4 gap-2">
               {PAYS.map((p) => (
@@ -403,19 +507,28 @@ export default function CounterPage() {
               ))}
             </div>
           </div>
+          </fieldset>
 
           <div className="space-y-3 rounded-xl border border-store-line bg-store-panel p-4">
-            <div className="flex justify-between text-sm text-store-muted"><span>Pieces</span><span className="tabular-nums">{pieces}</span></div>
+            <div className="flex justify-between text-sm text-store-muted"><span>{exchange ? "New pieces" : "Pieces"}</span><span className="tabular-nums">{pieces}{exchange ? ` · ${money(goods)}` : ""}</span></div>
+            {exchange && <div className="flex justify-between text-sm text-store-muted"><span>Coming back</span><span className="tabular-nums">− {money(returned)}</span></div>}
+            {creditUsed > 0 && <div className="flex justify-between text-sm text-store-muted"><span>Credit note {credit?.note_no}</span><span className="tabular-nums">− {money(creditUsed)}</span></div>}
             <div className="flex items-baseline justify-between">
-              <span className="text-sm font-semibold uppercase tracking-wide text-store-muted">Total</span>
-              <span className="text-4xl font-bold tabular-nums">{money(total)}</span>
+              <span className="text-sm font-semibold uppercase tracking-wide text-store-muted">{given > 0 ? "Credit note" : exchange || credit ? "To pay" : "Total"}</span>
+              <span className={`text-4xl font-bold tabular-nums ${given > 0 ? "text-store-ok" : ""}`}>{money(given > 0 ? given : total)}</span>
             </div>
-            <button onClick={charge} disabled={!canCharge}
+            {given > 0 && <p className="text-xs text-store-muted">The customer is owed this. It is given as a credit note for their next visit, not as cash.</p>}
+            {unsure && status === "idle" && (
+              <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">
+                The last charge got no answer. Press Charge again — it can&apos;t be billed twice. The bill can&apos;t be changed until then.
+              </p>
+            )}
+            <button onClick={() => charge()} disabled={!canCharge}
                     className="h-14 w-full rounded-xl bg-store-nomad text-lg font-bold text-white shadow-sm hover:opacity-95 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-store-nomad/30 disabled:cursor-not-allowed disabled:opacity-50">
-              {status === "charging" ? "Charging…" : blocker ?? <>Charge {money(total)} <span className="text-sm font-medium opacity-80">(F9)</span></>}
+              {status === "charging" ? "Charging…" : blocker ?? <>{given > 0 ? `Give credit note ${money(given)}` : total === 0 ? "Finish — nothing to pay" : `Charge ${money(total)}`} <span className="text-sm font-medium opacity-80">(F9)</span></>}
             </button>
-            {cart.length > 0 && (
-              <button onClick={() => { if (confirm("Clear this bill?")) clearBill(); }}
+            {(cart.length > 0 || exchange) && (
+              <button onClick={() => { if (confirm(unsure ? "The last charge got no answer, so this bill may already have gone through. Check Today's bills first.\n\nClear it anyway?" : "Clear this bill?")) clearBill(); }}
                       className="h-10 w-full rounded-lg text-sm font-medium text-store-muted hover:bg-store-sunken focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-store-line">
                 Clear bill
               </button>
@@ -444,13 +557,44 @@ export default function CounterPage() {
         </aside>
       </div>
 
+      {/* ---------- outside exchange hours: a manager allows it ---------- */}
+      {gate && (
+        <div role="dialog" aria-modal="true" aria-labelledby="gate-title" className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-3 sm:items-center">
+          <form className="w-full max-w-sm space-y-3 rounded-2xl bg-store-panel p-6 shadow-xl"
+                onSubmit={(e) => { e.preventDefault(); charge(manager ? { approve: true } : { approval: mgr }); }}>
+            <p id="gate-title" className="text-lg font-bold">Manager approval</p>
+            <p className="text-sm text-store-muted">{gate}</p>
+            {!manager && (
+              <>
+                <label className="block text-sm"><span className="mb-1 block font-medium">Manager&apos;s email</span>
+                  <input type="email" required autoFocus autoComplete="off" value={mgr.email} onChange={(e) => setMgr({ ...mgr, email: e.target.value })} className={input} /></label>
+                <label className="block text-sm"><span className="mb-1 block font-medium">Password</span>
+                  <input type="password" required autoComplete="new-password" value={mgr.password} onChange={(e) => setMgr({ ...mgr, password: e.target.value })} className={input} /></label>
+              </>
+            )}
+            {gateErr && <p role="alert" className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-sm font-medium text-rose-800">{gateErr}</p>}
+            <button autoFocus={manager} disabled={status !== "idle"} className="h-12 w-full rounded-xl bg-store-nomad font-semibold text-white disabled:opacity-50 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-store-nomad/30">
+              {status === "charging" ? "Saving…" : manager ? `Approve as ${soldBy}` : "Approve and finish"}
+            </button>
+            <button type="button" onClick={() => { setGate(null); setGateErr(null); setMgr({ email: "", password: "" }); }} className="h-11 w-full rounded-lg text-sm font-medium text-store-muted hover:bg-store-sunken">
+              Cancel — come back in exchange hours
+            </button>
+          </form>
+        </div>
+      )}
+
       {/* ---------- the bill went through ---------- */}
       {done && (
         <div role="dialog" aria-modal="true" aria-labelledby="done-title" className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-sm rounded-2xl bg-store-panel p-6 text-center shadow-xl">
-            <p id="done-title" className="text-sm font-semibold uppercase tracking-wide text-emerald-700">Bill done</p>
+            <p id="done-title" className="text-sm font-semibold uppercase tracking-wide text-emerald-700">{done.credit_note ? "Exchange done · credit note" : "Bill done"}</p>
             <p className="mt-1 font-mono text-lg font-bold">{done.bill_no}</p>
-            <p className="mt-2 text-4xl font-bold tabular-nums">{money(done.total)}</p>
+            <p className="mt-2 text-4xl font-bold tabular-nums">{money(done.credit_note ? done.credit_note.amount : done.total)}</p>
+            {done.credit_note && (
+              <p className="mt-2 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+                Credit note <b className="font-mono">{done.credit_note.no}</b>, valid till <b>{done.credit_note.valid_until}</b>. It is printed on the bill.
+              </p>
+            )}
             <div className="mt-6 grid grid-cols-2 gap-2">
               <a href={`/sale/${done.id}/receipt?print=1`} target="_blank" rel="noopener"
                  className="col-span-2 flex h-12 items-center justify-center gap-2 rounded-xl border-2 border-store-nomad font-semibold text-store-nomad hover:bg-store-sunken">

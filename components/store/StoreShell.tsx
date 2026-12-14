@@ -3,7 +3,7 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { LayoutDashboard, ScanBarcode, ReceiptText, LogOut, MoreHorizontal, X } from "lucide-react";
+import { LayoutDashboard, ScanBarcode, ReceiptText, Package, Repeat, LogOut, MoreHorizontal, X } from "lucide-react";
 
 // The store ERP frame. On a PC it is a desktop application window: a title bar
 // (store, clock, who is signed in) over a module sidebar and the work area. On a
@@ -11,15 +11,18 @@ import { LayoutDashboard, ScanBarcode, ReceiptText, LogOut, MoreHorizontal, X } 
 // the switch is the screen width (lg = 1024px): PCs and landscape tablets get the
 // window, phones get the mobile view.
 
-export type ShellUser = { name: string; role: string };
-const UserCtx = createContext<ShellUser>({ name: "", role: "" });
+export type ShellUser = { name: string; role: string; manager: boolean };
+const UserCtx = createContext<ShellUser>({ name: "", role: "", manager: false });
 export const useStoreUser = () => useContext(UserCtx);
 
 const NAV = [
   { href: "/", label: "Home", icon: LayoutDashboard },
   { href: "/counter", label: "Counter", icon: ScanBarcode },
   { href: "/bills", label: "Bills", icon: ReceiptText },
+  { href: "/inventory", label: "Inventory", icon: Package },
+  { href: "/exchange", label: "Exchange", icon: Repeat },
 ];
+const PHONE_TABS = 4; // the rest sit under More
 
 const ROLE_LABEL: Record<string, string> = { admin: "Admin", store_manager: "Store manager", cashier: "Cashier" };
 const initials = (n: string) => n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("") || "?";
@@ -119,8 +122,8 @@ export default function StoreShell({
         </div>
 
         {/* ---------- bottom tabs (phone) ---------- */}
-        <nav aria-label="Modules" className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t border-store-line bg-store-panel pb-[env(safe-area-inset-bottom)] lg:hidden">
-          {NAV.map(({ href, label, icon: Icon }) => (
+        <nav aria-label="Modules" className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-store-line bg-store-panel pb-[env(safe-area-inset-bottom)] lg:hidden">
+          {NAV.slice(0, PHONE_TABS).map(({ href, label, icon: Icon }) => (
             <Link key={href} href={href} aria-current={active(href) ? "page" : undefined}
                   className={`flex min-h-[56px] flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${active(href) ? "text-store-nomad" : "text-store-muted"}`}>
               <Icon className={`h-5 w-5 ${active(href) ? "stroke-[2.4]" : ""}`} aria-hidden /> {label}
@@ -143,6 +146,12 @@ export default function StoreShell({
                   <X className="h-5 w-5" aria-hidden />
                 </button>
               </div>
+              {NAV.slice(PHONE_TABS).map(({ href, label, icon: Icon }) => (
+                <Link key={href} href={href} onClick={() => setMenu(false)} aria-current={active(href) ? "page" : undefined}
+                      className="flex min-h-[48px] items-center gap-3 rounded-lg px-3 text-sm font-medium hover:bg-store-sunken">
+                  <Icon className="h-5 w-5 text-store-muted" aria-hidden /> {label}
+                </Link>
+              ))}
               {signOut}
             </div>
           </div>

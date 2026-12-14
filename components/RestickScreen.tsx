@@ -45,7 +45,6 @@ type Family = {
   designs: (GridStyle & { design: string })[];
 };
 type RowMsg = { id: string; tone: "ok" | "err"; text: string; added?: string[]; removed?: string[] };
-type Moved = { transfer_no: string; to_name: string; pcs: number };
 
 // "LIO LINEN 17" → family LIO LINEN, design 17 — the same rule as the IMS
 // dashboard's Top sellers cards: the family is the leading words with no digits.
@@ -137,7 +136,6 @@ export default function RestickScreen({
   const [rowMsg, setRowMsg] = useState<RowMsg | null>(null);
   const [prints, setPrints] = useState<PrintRow[]>([]);
   const [stores, setStores] = useState<StoreLoc[]>([]);
-  const [savedMove, setSavedMove] = useState<Moved | null>(null);
 
   const BY_KEY = "vhagar.restick.by";
   useEffect(() => { try { setBy(localStorage.getItem(BY_KEY) || ""); } catch { /* blocked */ } }, []);
@@ -201,7 +199,7 @@ export default function RestickScreen({
       const d = await r.json();
       if (!r.ok) { setError(d?.message || "Couldn't load that product."); return; }
       setStyle(d);
-      if (!keepCounts) { setCounts({}); setRack(null); setRemark(""); setBatchId(newId()); setSaved(null); setSavedMove(null); }
+      if (!keepCounts) { setCounts({}); setRack(null); setRemark(""); setBatchId(newId()); setSaved(null); }
     } catch {
       setError("No signal — couldn't load that product. Try again.");
     } finally {
@@ -210,7 +208,7 @@ export default function RestickScreen({
   }, []);
 
   const open = (code: string) => { setError(null); setQ(""); setDesigns([]); setFamily(null); loadStyle(code, false); };
-  const closeStyle = () => { setStyle(null); setCounts({}); setSaved(null); setSavedMove(null); setError(null); };
+  const closeStyle = () => { setStyle(null); setCounts({}); setSaved(null); setError(null); };
   const refreshAll = () => { loadRecent(); loadGrid(); if (style) loadStyle(style.style_code, true); };
 
   // A re-stick covers the WHOLE product: every size with stock (or codes) is
@@ -270,7 +268,7 @@ export default function RestickScreen({
       }
       if (!r.ok) { setError(d.message || "Not saved. Try again."); return; }
       setSaved(d);
-      setSavedMove(null);
+     
       setCounts({});
       loadRecent();
       loadGrid();
@@ -337,9 +335,9 @@ export default function RestickScreen({
   }
 
   // Move a re-stick's pieces from the warehouse to a store, its new stickers first
-  async function moveOne(id: string, name: string, pcs: number, store: StoreLoc): Promise<Moved | null> {
-    if (!posReady()) return null;
-    if (!confirm(`Move ${pcs} piece${pcs === 1 ? "" : "s"} of ${name} from the warehouse to ${store.name}?`)) return null;
+  async function moveOne(id: string, name: string, pcs: number, store: StoreLoc) {
+    if (!posReady()) return;
+    if (!confirm(`Move ${pcs} piece${pcs === 1 ? "" : "s"} of ${name} from the warehouse to ${store.name}?`)) return;
     setBusyId(id);
     setRowMsg(null);
     try {
@@ -349,13 +347,11 @@ export default function RestickScreen({
         body: JSON.stringify({ action: "move", to: store.code, pin, by }),
       });
       const d = await r.json().catch(() => ({}));
-      if (!r.ok) { setRowMsg({ id, tone: "err", text: d.message || "Not moved. Try again." }); return null; }
+      if (!r.ok) { setRowMsg({ id, tone: "err", text: d.message || "Not moved. Try again." }); return; }
       refreshAll();
-      return { transfer_no: d.transfer_no, to_name: d.to_name, pcs: d.pcs };
     } catch {
       // the move's id is the re-stick's id: tapping again can't move it twice
       setRowMsg({ id, tone: "err", text: "No signal — not sure it moved. Tap Move again; it won't move twice." });
-      return null;
     } finally {
       setBusyId(null);
     }
@@ -436,6 +432,9 @@ export default function RestickScreen({
             <span className="min-w-0 flex-1">
               <span className="block truncate font-semibold">{p.what}</span>
               <span className={`block text-xs ${C.muted}`}>{p.at} · {p.printed_by || "—"}{p.restick_id ? " · re-stick" : ""}</span>
+              {p.added > 0 && <span className={`block text-xs font-semibold ${C.up}`}>{p.added} pcs added to {p.to_name}</span>}
+              {p.opening && !p.undone && <span className={`block text-xs ${C.muted}`}>In {p.to_name}&apos;s opening stock</span>}
+              {p.undone && <span className={`block text-xs ${C.muted}`}>Put back in the warehouse</span>}
             </span>
             <span className="shrink-0 font-bold tabular-nums">{p.labels} <span className={`text-xs font-normal ${C.muted}`}>stickers</span></span>
           </li>
@@ -469,7 +468,7 @@ export default function RestickScreen({
                     : b.printed_at ? <span className={`block text-xs font-semibold ${C.up}`}>Printed {b.prints > 1 ? `${b.prints}× · last ` : ""}{b.printed_at}</span>
                     : <span className="block text-xs font-semibold text-amber-700">Not printed yet</span>
                   )}
-                  {!voided && b.moved_no && <span className={`block text-xs font-semibold ${C.up}`}>Moved to {b.moved_to} · {b.moved_no}</span>}
+                  {!voided && b.live > 0 && b.main === 0 && <span className={`block text-xs font-semibold ${C.up}`}>In {b.moved_to ?? stores[0]?.name ?? "the store"}{b.moved_no ? ` · ${b.moved_no}` : ""}</span>}
                 </span>
                 {!voided && b.live > 0 && printLink(b.id, b.printed_at ? "Reprint" : "Print", `${b.printed_at ? C.ghost : C.primary} shrink-0 px-3 py-2 text-sm`)}
               </div>
@@ -481,8 +480,8 @@ export default function RestickScreen({
                   </button>
                 )}
                 {!voided && <button onClick={() => voidOne(b)} disabled={busy} className={C.action}>Void</button>}
-                {!voided && !b.moved_no && b.live > 0 && stores.map((st) => (
-                  <button key={st.code} onClick={() => moveOne(b.id, b.name, b.live, st)} disabled={busy} className={C.action}>
+                {!voided && !b.moved_no && b.main > 0 && stores.map((st) => (
+                  <button key={st.code} onClick={() => moveOne(b.id, b.name, b.main, st)} disabled={busy} className={C.action}>
                     Move to {st.name}
                   </button>
                 ))}
@@ -780,20 +779,9 @@ export default function RestickScreen({
                 {saved.codes.length > 0 && printLink(saved.id, "Print labels", `${C.primary} flex-1 text-center`)}
                 <button onClick={closeStyle} className={`${C.ghost} flex-1`}>Next product</button>
               </div>
-              {savedMove ? (
-                <p className={`text-sm font-semibold ${C.up}`}>
-                  Moved {savedMove.pcs} pcs to {savedMove.to_name} · {savedMove.transfer_no}
-                </p>
-              ) : (
-                saved.codes.length > 0 && stores.map((st) => (
-                  <button key={st.code} disabled={busyId === saved.id}
-                          onClick={async () => { const m = await moveOne(saved.id, saved.name, saved.codes.length, st); if (m) setSavedMove(m); }}
-                          className={`${C.ghost} w-full`}>
-                    {busyId === saved.id ? "Moving…" : `Move ${saved.codes.length} pcs to ${st.name}`}
-                  </button>
-                ))
+              {saved.codes.length > 0 && stores.length > 0 && (
+                <p className={`text-sm ${C.muted}`}>Printing the labels adds these {saved.codes.length} pcs to {stores[0].name}&apos;s inventory.</p>
               )}
-              {rowMsg?.id === saved.id && rowMsg.tone === "err" && <p className={C.err}>{rowMsg.text}</p>}
             </div>
           )}
         </div>

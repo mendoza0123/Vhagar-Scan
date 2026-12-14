@@ -23,6 +23,8 @@ export async function GET(req: NextRequest) {
         SELECT s.id, s.bill_no, s.created_at, s.sold_by, s.payment_method, s.channel, s.freebie, s.offer,
                s.subtotal::float8 AS subtotal, s.discount::float8 AS discount,
                s.total::float8 AS total, s.status,
+               s.prev_bill_no, s.credit_used::float8 AS credit_used, s.credit_issued::float8 AS credit_issued,
+               (SELECT o.bill_no FROM sales o WHERE o.id = s.exchange_of) AS exchange_of,
                si.variant_sku, si.name, si.size,
                si.unit_price::float8 AS unit_price, si.qty,
                si.line_total::float8 AS line_total
@@ -38,6 +40,8 @@ export async function GET(req: NextRequest) {
         SELECT s.id, s.bill_no, s.created_at, s.sold_by, s.payment_method, s.channel, s.freebie, s.offer,
                s.subtotal::float8 AS subtotal, s.discount::float8 AS discount,
                s.total::float8 AS total, s.status,
+               s.prev_bill_no, s.credit_used::float8 AS credit_used, s.credit_issued::float8 AS credit_issued,
+               (SELECT o.bill_no FROM sales o WHERE o.id = s.exchange_of) AS exchange_of,
                si.variant_sku, si.name, si.size,
                si.unit_price::float8 AS unit_price, si.qty,
                si.line_total::float8 AS line_total
@@ -52,6 +56,7 @@ export async function GET(req: NextRequest) {
     "bill_no", "datetime", "channel", "freebie", "offer", "sold_by", "payment", "sku", "item", "size",
     "qty", "unit_price", "line_total", "bill_subtotal", "bill_discount",
     "bill_total", "status",
+    ...(STORE_LOCATION ? ["exchange_of", "credit_note_used", "credit_note_given", "old_bill_no"] : []),
   ];
 
   const lines = [header.map(csv).join(",")];
@@ -75,6 +80,7 @@ export async function GET(req: NextRequest) {
         r.discount,
         r.total,
         r.status,
+        ...(STORE_LOCATION ? [r.exchange_of, r.credit_used, r.credit_issued, r.prev_bill_no] : []),
       ]
         .map(csv)
         .join(",")

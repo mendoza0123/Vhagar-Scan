@@ -66,6 +66,11 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     if (!staff) return NextResponse.json({ error: "unauthorized", message: "Signed out — sign in again." }, { status: 401 });
     const here = await sql`SELECT 1 FROM sales WHERE id = ${id} AND location = ${LOC}`;
     if (here.length === 0) return NextResponse.json({ error: "not_found", id }, { status: 404 });
+  } else {
+    // the booth app has no sign-in: a store's bill is changed on the store POS only
+    const store = await sql`SELECT 1 FROM sales s JOIN locations l ON l.code = s.location WHERE s.id = ${id} AND l.kind = 'store'`;
+    if (store.length) return NextResponse.json(
+      { error: "store_bill", message: "This is a store bill. Edit or void it on storepos.vhagar.co." }, { status: 403 });
   }
 
   if (body?.action === "void") {
@@ -106,7 +111,8 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
       -- the store gives no gifts: a store bill's freebie stays empty
       freebie = CASE WHEN location IN (SELECT code FROM locations WHERE kind = 'store') THEN NULL ELSE ${freebie} END,
       sold_by = COALESCE(${soldBy}, sold_by),
-      payment_method = COALESCE(${pm}, payment_method)
+      -- a bill with nothing to pay (an even exchange) stays that way
+      payment_method = CASE WHEN payment_method = 'none' THEN payment_method ELSE COALESCE(${pm}, payment_method) END
     WHERE id = ${id} AND status = 'completed' AND (${LOC}::text IS NULL OR location = ${LOC}::text)`;
   return NextResponse.json({ ok: true });
 }

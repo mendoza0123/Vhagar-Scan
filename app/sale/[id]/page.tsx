@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { unstable_noStore as noStore } from "next/cache";
 import { sql } from "@/lib/db";
-import { money, billNo as deriveBillNo, billDateTime } from "@/lib/format";
+import { money, signed, billNo as deriveBillNo, billDateTime } from "@/lib/format";
 import BillActions from "./BillActions";
 import { STORE_LOCATION } from "@/lib/store-mode";
 import { storeUser, isManager } from "@/lib/store-user";
@@ -78,7 +78,13 @@ async function getSale(id: number) {
     SELECT s.id, s.bill_no, s.subtotal::float8 AS subtotal, s.discount::float8 AS discount,
            s.total::float8 AS total, s.payment_method, s.customer_name, s.customer_phone,
            s.customer_email, s.delivery_method, s.freebie, s.offer, s.note, s.sold_by, s.status, s.created_at,
-           l.kind AS loc_kind, l.address AS loc_address, l.bill_hours, l.bill_terms
+           l.kind AS loc_kind, l.address AS loc_address, l.bill_hours, l.bill_terms,
+           -- store exchanges and credit notes (v30); prev_bill_no = its number on the booth POS before it moved here
+           s.prev_bill_no, s.approved_by, s.credit_used::float8 AS credit_used, s.credit_issued::float8 AS credit_issued,
+           (SELECT o.bill_no FROM sales o WHERE o.id = s.exchange_of) AS exchange_no,
+           (SELECT c.note_no FROM store_credit_uses u JOIN store_credit_notes c ON c.id = u.credit_id WHERE u.sale_id = s.id LIMIT 1) AS used_no,
+           (SELECT jsonb_build_object('no', c.note_no, 'till', to_char(c.valid_until, 'DD Mon YYYY')) FROM store_credit_notes c WHERE c.sale_id = s.id LIMIT 1) AS given,
+           (SELECT jsonb_agg(jsonb_build_object('id', x.id, 'no', x.bill_no) ORDER BY x.id) FROM sales x WHERE x.exchange_of = s.id AND x.status = 'completed') AS exchanged_on
     FROM sales s LEFT JOIN locations l ON l.code = s.location
     WHERE s.id = ${id}
       -- store POS: only this store's bills (booth bills hold other customers' details)
@@ -98,7 +104,8 @@ async function getSale(id: number) {
 }
 
 // Show only the payment method(s) actually used. Split → "UPI + Cash".
-function paymentLabel(pm: string | null): string {
+function paymentLabel(pm: string | null, creditUsed: number): string {
+  if (pm === "none") return creditUsed > 0 ? "Credit note" : "Exchange"; // nothing was paid
   const map: Record<string, string> = { cash: "Cash", card: "Credit Card", credit: "Credit Card", upi: "UPI", other: "Other" };
   const labels: string[] = [];
   for (const t of (pm || "cash").toLowerCase().split(/[^a-z]+/)) {
@@ -136,7 +143,12 @@ export default async function BillPage({ params }: { params: { id: string } }) {
   const hasDiscount = offerLines.length > 0 || manualDiscount > 0.5;
   // +1 for the Subtotal row that now precedes the discount lines
   const discountRows = offerLines.length + (manualDiscount > 0.5 ? 1 : 0) + (hasDiscount ? 1 : 0);
-  const padRows = Math.max(0, MIN_ROWS - sale.items.length - freebies.length - discountRows);
+  // a store bill with a credit note shows the subtotal, then the note
+  const given = sale.credit_issued > 0 ? (sale.given as { no: string; till: string } | null) : null;
+  const creditRows = sale.credit_used > 0 || given ? 2 : 0;
+  const padRows = Math.max(0, MIN_ROWS - sale.items.length - freebies.length - discountRows - creditRows);
+  const sold = (sale.items as SaleItem[]).filter((l) => l.qty > 0);
+  const soldPcs = sold.reduce((n, l) => n + l.qty, 0);
 
   // The manual discount is a RUPEE amount, not a rate — staff type "15% off" into
   // the discount box as 2534. Recover the rate when it lands cleanly on a whole
@@ -160,6 +172,7 @@ export default async function BillPage({ params }: { params: { id: string } }) {
     `Hi ${firstName || "there"},`,
     "",
     `Thank you for shopping with Vhagar. Your bill ${billNo} for ${money(sale.total)} is attached.`,
+    ...(given ? [`Your credit note ${given.no} of ${money(sale.credit_issued)} can be used at the store till ${given.till}.`] : []),
     "",
     "Own Your Flame",
   ].join("\n");
@@ -214,21 +227,40 @@ export default async function BillPage({ params }: { params: { id: string } }) {
         }}
       />
       <header className="mx-auto flex w-full max-w-[820px] items-center justify-between print:hidden">
-        <Link href="/sales" className="text-sm font-medium text-brand">← Sales</Link>
+        <Link href={storeApp ? "/bills" : "/sales"} className="text-sm font-medium text-brand">{storeApp ? "← Bills" : "← Sales"}</Link>
         <Link href="/" className="text-sm text-slate-500">Home</Link>
       </header>
+
+      {/* ---------- staff notes on a store bill (screen only) ---------- */}
+      {storeApp && (sale.status === "completed" || sale.prev_bill_no) && (
+        <div className="mx-auto flex w-full max-w-[820px] flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-sm print:hidden">
+          <div className="space-y-0.5 text-slate-600">
+            {sale.prev_bill_no && <p>First billed on the booth POS as <b className="font-mono text-slate-800">{sale.prev_bill_no}</b></p>}
+            {sale.approved_by && <p>Exchange approved by <b className="text-slate-800">{sale.approved_by}</b></p>}
+            {(sale.exchanged_on as { id: number; no: string }[] | null)?.map((x) => (
+              <p key={x.id}>Exchanged on <Link href={`/sale/${x.id}`} className="font-mono font-semibold text-brand underline">{x.no}</Link></p>
+            ))}
+            {!sale.prev_bill_no && !sale.approved_by && !sale.exchanged_on && <p>Customer back with a piece?</p>}
+          </div>
+          {sale.status === "completed" && sold.length > 0 && (
+            <Link href={`/exchange?bill=${encodeURIComponent(billNo)}`}
+                  className="inline-flex min-h-[44px] items-center rounded-xl border border-slate-300 px-4 font-semibold text-slate-800 hover:bg-slate-50">
+              Exchange
+            </Link>
+          )}
+        </div>
+      )}
 
       {/* ---------- WHAT SOLD (screen only — never printed, never in the PDF) ----------
           End-of-day tallying reads a list of style codes and can't picture the
           garment. This is the visual check; the bill document below is unchanged. */}
-      {sale.items.length > 0 && (
+      {sold.length > 0 && (
         <section className="mx-auto w-full max-w-[820px] rounded-2xl border border-slate-200 bg-white p-3 shadow-sm print:hidden">
           <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
-            What sold · {sale.items.reduce((n: number, l: SaleItem) => n + l.qty, 0)} pc
-            {sale.items.reduce((n: number, l: SaleItem) => n + l.qty, 0) === 1 ? "" : "s"}
+            What sold · {soldPcs} pc{soldPcs === 1 ? "" : "s"}
           </p>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4">
-            {sale.items.map((l: SaleItem) => (
+            {sold.map((l) => (
               <div key={l.variant_sku} className="flex items-center gap-2 rounded-xl border border-slate-200 p-2">
                 <div className="relative h-16 w-14 shrink-0 overflow-hidden rounded-lg bg-slate-100">
                   {l.image_url ? (
@@ -274,12 +306,13 @@ export default async function BillPage({ params }: { params: { id: string } }) {
                 left={<Field label="Order No." value={billNo} />}
                 right={<Field label="Date" value={billDateTime(sale.created_at)} />}
               />
+              {sale.exchange_no && <FieldRow label="Exchange" value={`Of bill ${sale.exchange_no}`} />}
               <FieldRow label="Name" value={sale.customer_name || ""} />
               <FieldRow label="Mobile No." value={sale.customer_phone || ""} />
               <FieldRow label="Email" value={sale.customer_email || ""} />
               <div className="flex border-b border-black">
                 <LabelCell>Payment</LabelCell>
-                <div className="bill-cell flex-1 px-4 py-3 font-medium uppercase tracking-wide">{paymentLabel(sale.payment_method)}</div>
+                <div className="bill-cell flex-1 px-4 py-3 font-medium uppercase tracking-wide">{paymentLabel(sale.payment_method, sale.credit_used)}</div>
               </div>
               <div className="flex">
                 <LabelCell>Notes</LabelCell>
@@ -303,14 +336,15 @@ export default async function BillPage({ params }: { params: { id: string } }) {
             <tbody>
               {sale.items.map((l: SaleItem, i: number) => (
                 <tr key={l.variant_sku + i}>
-                  <td className="border border-black px-3 py-2.5 text-center tabular-nums">{l.qty}</td>
+                  <td className="border border-black px-3 py-2.5 text-center tabular-nums">{l.qty < 0 ? `− ${-l.qty}` : l.qty}</td>
                   <td className="border border-black px-3 py-2.5">
+                    {l.qty < 0 && <span className="font-semibold">Returned: </span>}
                     <span className="font-medium">{l.name}</span>
                     <span className="text-slate-500"> · {l.size} · {l.variant_sku}</span>
                   </td>
                   {hsnCell(l.hsn)}
                   <td className="border border-black px-3 py-2.5 text-right tabular-nums">{money(l.unit_price)}</td>
-                  <td className="border border-black px-3 py-2.5 text-right font-medium tabular-nums">{money(l.line_total)}</td>
+                  <td className="border border-black px-3 py-2.5 text-right font-medium tabular-nums">{signed(l.line_total)}</td>
                 </tr>
               ))}
               {freebies.map((f, i) => (
@@ -383,6 +417,24 @@ export default async function BillPage({ params }: { params: { id: string } }) {
                       Discount{showPct ? ` — ${wholePct}% off` : ""}
                     </td>
                     <td className="border border-black px-3 py-2 text-right tabular-nums">− {money(manualDiscount)}</td>
+                  </tr>
+                )}
+                {creditRows > 0 && (
+                  <tr>
+                    <td className="border border-black px-3 py-2 text-right" colSpan={store ? 4 : 3}>Subtotal</td>
+                    <td className="border border-black px-3 py-2 text-right tabular-nums">{signed(sale.subtotal)}</td>
+                  </tr>
+                )}
+                {sale.credit_used > 0 && (
+                  <tr>
+                    <td className="border border-black px-3 py-2 text-right" colSpan={store ? 4 : 3}>Credit note {sale.used_no} used</td>
+                    <td className="border border-black px-3 py-2 text-right tabular-nums">− {money(sale.credit_used)}</td>
+                  </tr>
+                )}
+                {given && (
+                  <tr className="font-semibold">
+                    <td className="border border-black px-3 py-2 text-right" colSpan={store ? 4 : 3}>Credit note {given.no} given — use it by {given.till}</td>
+                    <td className="border border-black px-3 py-2 text-right tabular-nums">{money(sale.credit_issued)}</td>
                   </tr>
                 )}
                 <tr className="text-[15px] font-semibold">

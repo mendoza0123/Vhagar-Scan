@@ -25,10 +25,15 @@ export type RestickBatchRow = {
   pcs: number; sizes: string; voided_at: string | null; voided_by: string | null;
   prints: number;                            // times its labels were printed (v25 log)
   live: number;                              // its codes still in stock = stickers worth printing
+  main: number;                              // …of those, still in the warehouse (the rest are at the store)
   moved_no: string | null; moved_to: string | null; // its live move to a store (v24), if any
 };
 export type PrintRow = {
   id: number; at: string; what: string; labels: number; printed_by: string | null; restick_id: string | null;
+  transfer_id: string | null;                // the move this print made (v29)
+  added: number;                             // pieces it put into the store's stock (0 = none, or undone)
+  to_name: string | null; undone: boolean;
+  opening: boolean;                          // counted in the store's opening stock (14 Dec 2026), not by itself
 };
 export type RestickBatch = {
   id: string; style_code: string; name: string; rack: number | null; remark: string | null;
@@ -93,6 +98,7 @@ export async function recentBatches(style?: string) {
            to_char(r.printed_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon, HH24:MI') AS printed_at,
            to_char(r.voided_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon, HH24:MI') AS voided_at, r.voided_by,
            (SELECT count(*) FROM ims_units u WHERE u.restick_id = r.id AND u.status = 'in_stock')::int AS live,
+           (SELECT count(*) FROM ims_units u WHERE u.restick_id = r.id AND u.status = 'in_stock' AND u.location = 'MAIN')::int AS main,
            (SELECT t.transfer_no FROM ims_transfers t WHERE t.restick_id = r.id AND t.voided_at IS NULL
              ORDER BY t.created_at DESC LIMIT 1) AS moved_no,
            (SELECT lo.name FROM ims_transfers t JOIN locations lo ON lo.code = t.to_loc
@@ -157,18 +163,32 @@ export async function markPrinted(id: string) {
 }
 
 // ---- sticker print log (v25): one row per print from the POS label sheet ----
-export async function recentPrints() {
+// Since v29 a print can also put its pieces into the store's stock (transfer_id).
+export async function recentPrints(limit = 100) {
   let rows: PrintRow[] = [];
   await noPrintLog(async () => {
     rows = (await sql`
-      SELECT id::int, to_char(printed_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon, HH24:MI') AS at,
-             what, labels, printed_by, restick_id
-      FROM ims_label_prints ORDER BY printed_at DESC LIMIT 100`) as PrintRow[];
+      SELECT lp.id::int, to_char(lp.printed_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon, HH24:MI') AS at,
+             lp.what, lp.labels, lp.printed_by, lp.restick_id, lp.transfer_id, lo.name AS to_name,
+             t.voided_at IS NOT NULL AS undone,
+             t.id IS NOT NULL AND t.id IS DISTINCT FROM lp.print_id AS opening,
+             CASE WHEN t.id IS NULL OR t.voided_at IS NOT NULL OR t.id IS DISTINCT FROM lp.print_id THEN 0
+                  ELSE (SELECT COALESCE(SUM(l.qty), 0) FROM ims_transfer_lines l WHERE l.transfer_id = t.id) END::int AS added
+      FROM ims_label_prints lp
+      LEFT JOIN ims_transfers t ON t.id = lp.transfer_id
+      LEFT JOIN locations lo ON lo.code = t.to_loc
+      ORDER BY lp.printed_at DESC LIMIT ${limit}`) as PrintRow[];
   });
   return rows;
 }
 
-export type PrintInput = { restick_id: string | null; style_code: string | null; what: string; labels: number; by: string | null };
+export type PrintLine = { sku: string; n: number; codes: string[] };
+export type PrintInput = {
+  restick_id: string | null; style_code: string | null; what: string; labels: number; by: string | null;
+  print_id: string | null;   // the label sheet's one-time id for this print (null = an older open label page)
+  lines: PrintLine[];        // what came out: pieces per size, with their own codes
+  to_store: boolean;         // the printed pieces go into the store's stock
+};
 export function parsePrint(b: any): PrintInput | string {
   const restick_id = b?.restick_id ? String(b.restick_id) : null;
   if (restick_id && !UUID.test(restick_id)) return "Bad re-stick id.";
@@ -178,11 +198,33 @@ export function parsePrint(b: any): PrintInput | string {
   if (!what) return "Say what was printed.";
   const style_code = String(b?.style_code ?? "").trim().toUpperCase().slice(0, 40) || null;
   const by = String(b?.by ?? "").trim().slice(0, 60) || null;
-  return { restick_id, style_code, what, labels, by };
+  const print_id = b?.print_id ? String(b.print_id) : null;
+  if (print_id && !UUID.test(print_id)) return "Bad print id.";
+  const raw: any[] = Array.isArray(b?.lines) ? b.lines : [];
+  if (raw.length > 5000) return "Too many sizes in one print.";
+  const lines = raw.map((l) => ({
+    sku: String(l?.sku ?? "").trim().toUpperCase().slice(0, 60),
+    n: Math.trunc(Number(l?.n)),
+    codes: (Array.isArray(l?.codes) ? l.codes : []).slice(0, 5000).map((c: any) => String(c).trim().toUpperCase().slice(0, 80)).filter(Boolean),
+  })) as PrintLine[];
+  if (lines.some((l) => !l.sku || !Number.isFinite(l.n) || l.n < 1 || l.n > 9999)) return "Bad sticker list.";
+  return { restick_id, style_code, what, labels, by, print_id, lines, to_store: b?.to_store === true };
 }
 
-// logs the print and, for a re-stick batch, stamps it printed — one statement
-export async function logPrint(p: PrintInput) {
+// Logs the print and, for a re-stick batch, stamps it printed. With to_store the
+// printed pieces also move from the warehouse into the store's stock, in the same
+// step (label_print_log, v29): pieces already at the store are not counted again,
+// and the same print_id twice does it once.
+// ponytail: one store — the first active one; send the store's code once there are two.
+export async function logPrint(p: PrintInput): Promise<{ added: number; to_name: string | null; transfer_no: string | null }> {
+  if (p.print_id) {
+    const [row] = await sql`
+      SELECT label_print_log(${p.print_id}::uuid, ${p.restick_id}::uuid, ${p.style_code}, ${p.what}, ${p.labels}, ${p.by},
+               ${JSON.stringify(p.lines)}::jsonb,
+               CASE WHEN ${p.to_store}::boolean THEN (SELECT code FROM locations WHERE kind = 'store' AND active ORDER BY code LIMIT 1) END) AS r`;
+    const t = row.r?.transfer;
+    return { added: t?.pcs ?? 0, to_name: t?.to_name ?? null, transfer_no: t?.transfer_no ?? null };
+  }
   try {
     await sql`
       WITH lp AS (
@@ -194,6 +236,7 @@ export async function logPrint(p: PrintInput) {
     if (err?.code !== "42P01") throw err;
     if (p.restick_id) await markPrinted(p.restick_id); // no log table yet: still stamp the batch
   }
+  return { added: 0, to_name: null, transfer_no: null };
 }
 
 export type SaveInput = {
@@ -269,15 +312,19 @@ export async function listStores() {
   return (await sql`SELECT code, name FROM locations WHERE kind = 'store' AND active ORDER BY code`) as StoreLoc[];
 }
 
-// "Move these 28 pieces to the store": the re-stick's counted pieces go from the
-// warehouse to the store, its own new stickers first. The move's id IS the
-// re-stick's id, so a second tap (or a 4G retry) can't move it twice.
+// "Move these 28 pieces to the store" without printing: the re-stick's pieces still
+// in the warehouse go to the store. The move's id IS the re-stick's id, so a second
+// tap (or a 4G retry) can't move it twice. (Printing its stickers does this by itself.)
 export async function moveBatch(id: string, to: string, by: string | null) {
   const b = await getBatch(id);
   if (!b) throw new Error("That re-stick no longer exists.");
   if (b.voided_at) throw new Error("restick_locked: this re-stick was voided — nothing to move.");
-  const lines = b.lines.filter((l) => l.counted > 0).map((l) => ({ sku: l.sku, qty: l.counted }));
-  if (lines.length === 0) throw new Error("restick_locked: this re-stick counted no pieces.");
+  const lines = (await sql`
+    SELECT u.variant_sku AS sku, count(*)::int AS qty FROM ims_units u
+     WHERE u.restick_id = ${id}::uuid AND u.status = 'in_stock' AND u.location = 'MAIN' GROUP BY 1`) as { sku: string; qty: number }[];
+  // nothing left in the warehouse: still ask, so a repeat tap gets its first answer back
+  if (lines.length === 0 && !(await sql`SELECT 1 FROM ims_transfers WHERE id = ${id}::uuid`).length)
+    throw new Error("restick_locked: its pieces are already at the store.");
   const [row] = await sql`
     SELECT stock_transfer(${id}::uuid, 'MAIN', ${to}, ${JSON.stringify(lines)}::jsonb, ${id}::uuid,
                           'Re-stick of ' || ${b.name}, ${by}) AS t`;
