@@ -19,6 +19,7 @@ import { COUNTER_KEY as SAVE_KEY, type CreditInBill, type ExchangeInBill } from 
 type Line = {
   sku: string; name: string; size: string; color: string | null;
   price: number; qty: number; stock: number; needs_price: boolean; units: string[];
+  wh?: number; // in the warehouse: a piece the store's stock doesn't hold is brought from there when billed (v31)
 };
 type Found = { variant_sku: string; name: string; size: string; color: string | null; price: number; qty_on_hand: number; needs_price: boolean };
 type Recent = { id: number; bill_no: string; customer_name: string | null; total: number; created_at: string };
@@ -123,20 +124,23 @@ export default function CounterPage() {
         say("warn", "Already scanned — that sticker is in the bill.");
         return true;
       }
+      const wh = Number(v.warehouse_qty) || 0;
+      const inBill = (cartRef.current.find((l) => l.sku === v.variant_sku)?.qty ?? 0) + 1;
       setCart((prev) => {
         const i = prev.findIndex((l) => l.sku === v.variant_sku);
         if (i >= 0) {
           const next = [...prev];
-          next[i] = { ...next[i], qty: next[i].qty + 1, stock: v.qty_on_hand, units: v.unit_code ? [...next[i].units, v.unit_code] : next[i].units };
+          next[i] = { ...next[i], qty: next[i].qty + 1, stock: v.qty_on_hand, wh, units: v.unit_code ? [...next[i].units, v.unit_code] : next[i].units };
           return next;
         }
         return [...prev, {
           sku: v.variant_sku, name: v.name, size: v.size, color: v.color, price: Number(v.price) || 0,
-          qty: 1, stock: v.qty_on_hand, needs_price: !!v.needs_price, units: v.unit_code ? [v.unit_code] : [],
+          qty: 1, stock: v.qty_on_hand, wh, needs_price: !!v.needs_price, units: v.unit_code ? [v.unit_code] : [],
         }];
       });
-      say(v.old_sticker || v.qty_on_hand <= 0 ? "warn" : "ok",
-        `Added ${v.name} · ${v.size}${v.qty_on_hand <= 0 ? " — not in this store's stock" : ""}${v.old_sticker ? " — old sticker" : ""}`);
+      const missing = inBill > v.qty_on_hand;
+      say(v.old_sticker || missing ? "warn" : "ok",
+        `Added ${v.name} · ${v.size}${missing ? ` — not in this store's stock. It is added to it when you charge${inBill - v.qty_on_hand > wh ? " (not in the warehouse either)" : ""}.` : ""}${v.old_sticker ? " — old sticker" : ""}`);
       return true;
     } catch {
       say("err", "No signal — tag not added. Scan again.");
@@ -183,14 +187,14 @@ export default function CounterPage() {
   const creditUsed = credit ? Math.min(credit.balance, Math.max(net, 0)) : 0;
   const total = Math.max(net, 0) - creditUsed;                         // money to take now
   const given = Math.max(-net, 0);                                     // goes on a credit note, never cash
-  const short = cart.filter((l) => l.qty > l.stock);
+  // not in this store's stock: billed all the same, brought in when charged (v31)
+  const nowhere = cart.filter((l) => l.qty - l.stock > (l.wh ?? 0)).reduce((n, l) => n + l.qty - l.stock - (l.wh ?? 0), 0);
   const unpriced = cart.filter((l) => l.needs_price || l.price <= 0);
   const phoneOk = normalizePhone(phone) !== null;
   const nameOk = name.trim().length >= 2;
   const blocker =
     cart.length === 0 && !exchange ? "Scan a tag to start"
     : unpriced.length ? `${unpriced.length} item${unpriced.length > 1 ? "s have" : " has"} no store price`
-    : short.length ? `${short.length} item${short.length > 1 ? "s are" : " is"} over the store's stock`
     : !soldBy.trim() ? "Sign in again"
     : !nameOk ? "Enter the customer's name"
     : !phoneOk ? "Enter a valid 10-digit mobile"
@@ -239,6 +243,9 @@ export default function CounterPage() {
   // ---- charge ----
   async function charge(approval?: { approve: true } | { approval: { email: string; password: string } }) {
     if (!canCharge) return;
+    // a slip on + must not make stock out of nothing: pieces the warehouse doesn't have either are confirmed
+    if (!approval && !unsure && nowhere > 0 &&
+        !confirm(`${nowhere} piece${nowhere > 1 ? "s are" : " is"} not in stock anywhere — not at the store, not in the warehouse.\n\nOnly if ${nowhere > 1 ? "they are" : "it is"} really here: add ${nowhere > 1 ? "them" : "it"} to the store's stock and bill?`)) return;
     setStatus("charging");
     setNote(null);
     setGateErr(null);
@@ -272,6 +279,7 @@ export default function CounterPage() {
         setDone({ id: d.id, bill_no: d.bill_no ?? `Bill #${d.id}`, total: d.total ?? total, credit_note: d.credit_note });
         setGate(null); setMgr({ email: "", password: "" }); setExchange(null); setCredit(null); setCreditText(""); setOffers([]);
         setCart([]); setName(""); setPhone(""); setEmail(""); setPays(["cash"]); setCkey(null);
+        if (d.added?.pcs > 0) say("warn", `${d.added.pcs} piece${d.added.pcs > 1 ? "s" : ""} that ${d.added.pcs > 1 ? "were" : "was"} not in the store's stock ${d.added.pcs > 1 ? "were" : "was"} added to it${d.added.transfer_no ? ` (from the warehouse: ${d.added.transfer_no})` : ""} and sold.`);
         if (d.replay) say("ok", "That bill had already gone through — it was not charged twice.");
         loadRecent();
         return;
@@ -416,11 +424,13 @@ export default function CounterPage() {
                 ) : cart.map((l) => {
                   const over = l.qty > l.stock;
                   return (
-                    <tr key={l.sku} className={over ? "bg-rose-50" : ""}>
+                    <tr key={l.sku} className={over ? "bg-amber-50/70" : ""}>
                       <td className="px-4 py-3">
                         <p className="font-semibold">{l.name} <span className="font-normal text-store-muted">· {l.size}</span></p>
                         <p className="font-mono text-xs text-store-muted">{l.sku}</p>
-                        {over && <p className="text-xs font-semibold text-rose-700">Only {l.stock} in this store</p>}
+                        {over && <p className="text-xs font-semibold text-amber-800">
+                          {l.qty - l.stock} not in this store&apos;s stock — added when billed{l.qty - l.stock > (l.wh ?? 0) ? " (not in the warehouse either)" : ", from the warehouse"}
+                        </p>}
                         {(l.needs_price || l.price <= 0) && <p className="text-xs font-semibold text-rose-700">No store price — ask the manager</p>}
                       </td>
                       <td className="px-2 py-3 text-right tabular-nums">{money(l.price)}</td>

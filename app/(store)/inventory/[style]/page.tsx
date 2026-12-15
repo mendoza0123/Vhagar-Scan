@@ -15,7 +15,7 @@ export const dynamic = "force-dynamic";
 // floor, and everything that moved.
 const WHAT: Record<string, string> = {
   sale: "Sold", transfer_in: "Added to the store", transfer_out: "Taken to the warehouse", transfer_void: "Move undone",
-  void_restore: "Bill voided", exchange_return: "Came back in an exchange", restick: "Counted", restick_void: "Count undone",
+  void_restore: "Bill voided", exchange_return: "Came back in an exchange", counter_add: "Found at the counter, added", restick: "Counted", restick_void: "Count undone",
 };
 
 export default async function InventoryStylePage({ params, searchParams }: { params: { style: string }; searchParams: { code?: string } }) {
