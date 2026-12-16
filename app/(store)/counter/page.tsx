@@ -44,7 +44,7 @@ export default function CounterPage() {
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
-  const [pays, setPays] = useState<Pay[]>(["cash"]);
+  const [pay, setPay] = useState<Pay>("upi");
   // the signed-in person is who bills (the server enforces the same)
   const { name: soldBy, manager } = useStoreUser();
   const [status, setStatus] = useState<"idle" | "charging">("idle");
@@ -84,14 +84,14 @@ export default function CounterPage() {
   useEffect(() => {
     try {
       const s = JSON.parse(localStorage.getItem(SAVE_KEY) || "null");
-      if (s) { setCart(s.cart || []); setName(s.name || ""); setPhone(s.phone || ""); setEmail(s.email || ""); setPays(s.pays?.length ? s.pays : ["cash"]); setCkey(s.ckey || null); setUnsure(!!s.unsure && !!s.ckey); setExchange(s.exchange || null); setCredit(s.credit || null); }
+      if (s) { setCart(s.cart || []); setName(s.name || ""); setPhone(s.phone || ""); setEmail(s.email || ""); setPay(s.pay || (s.unsure && s.pays?.[0]) || "upi"); setCkey(s.ckey || null); setUnsure(!!s.unsure && !!s.ckey); setExchange(s.exchange || null); setCredit(s.credit || null); }
     } catch { /* first visit */ }
     setHydrated(true);
   }, []);
   useEffect(() => {
     if (!hydrated) return;
-    try { localStorage.setItem(SAVE_KEY, JSON.stringify({ cart, name, phone, email, pays, ckey, exchange, credit, unsure })); } catch { /* full */ }
-  }, [cart, name, phone, email, pays, ckey, exchange, credit, unsure, hydrated]);
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify({ cart, name, phone, email, pay, ckey, exchange, credit, unsure })); } catch { /* full */ }
+  }, [cart, name, phone, email, pay, ckey, exchange, credit, unsure, hydrated]);
   // an emptied bill is a new bill
   useEffect(() => { if (hydrated && cart.length === 0 && !exchange) { setCkey(null); setUnsure(false); } }, [cart.length, exchange, hydrated]);
 
@@ -209,8 +209,6 @@ export default function CounterPage() {
       // fewer pieces: drop the last scanned sticker so the right codes are marked sold
       return [{ ...l, qty, units: l.units.slice(0, Math.min(l.units.length, qty)) }];
     }));
-  const togglePay = (k: Pay) =>
-    setPays((cur) => (cur.includes(k) ? (cur.length > 1 ? cur.filter((x) => x !== k) : cur) : [...cur, k]));
   // ---- credit notes: the ones this mobile number has, or one typed in ----
   const mobile = normalizePhone(phone);
   useEffect(() => {
@@ -238,7 +236,7 @@ export default function CounterPage() {
     } catch { say("err", "No signal — credit note not checked. Try again."); }
   }
 
-  const clearBill = () => { setExchange(null); setCredit(null); setCreditText(""); setCart([]); setName(""); setPhone(""); setEmail(""); setPays(["cash"]); setNote(null); focusScan(); };
+  const clearBill = () => { setExchange(null); setCredit(null); setCreditText(""); setCart([]); setName(""); setPhone(""); setEmail(""); setPay("upi"); setNote(null); focusScan(); };
 
   // ---- charge ----
   async function charge(approval?: { approve: true } | { approval: { email: string; password: string } }) {
@@ -253,7 +251,7 @@ export default function CounterPage() {
     setCkey(key);
     setUnsure(true);
     // saved before the request leaves, so a refresh mid-request still retries the same bill
-    try { localStorage.setItem(SAVE_KEY, JSON.stringify({ cart, name, phone, email, pays, ckey: key, exchange, credit, unsure: true })); } catch { /* full */ }
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify({ cart, name, phone, email, pay, ckey: key, exchange, credit, unsure: true })); } catch { /* full */ }
     try {
       const res = await fetch("/api/sales", {
         method: "POST",
@@ -267,7 +265,7 @@ export default function CounterPage() {
           ...approval,
           discount: 0, offer: null, freebie: null,
           soldBy: soldBy.trim(),
-          paymentMethod: pays.join(" + "),
+          paymentMethod: pay,
           channel: "Retail Store",
           customer: { name: name.trim(), phone: normalizePhone(phone), email: email.trim() || null, address: null },
         }),
@@ -278,7 +276,7 @@ export default function CounterPage() {
         // a replay = the first try had already gone through: show THAT bill
         setDone({ id: d.id, bill_no: d.bill_no ?? `Bill #${d.id}`, total: d.total ?? total, credit_note: d.credit_note });
         setGate(null); setMgr({ email: "", password: "" }); setExchange(null); setCredit(null); setCreditText(""); setOffers([]);
-        setCart([]); setName(""); setPhone(""); setEmail(""); setPays(["cash"]); setCkey(null);
+        setCart([]); setName(""); setPhone(""); setEmail(""); setPay("upi"); setCkey(null);
         if (d.added?.pcs > 0) say("warn", `${d.added.pcs} piece${d.added.pcs > 1 ? "s" : ""} that ${d.added.pcs > 1 ? "were" : "was"} not in the store's stock ${d.added.pcs > 1 ? "were" : "was"} added to it${d.added.transfer_no ? ` (from the warehouse: ${d.added.transfer_no})` : ""} and sold.`);
         if (d.replay) say("ok", "That bill had already gone through — it was not charged twice.");
         loadRecent();
@@ -508,11 +506,11 @@ export default function CounterPage() {
           )}
 
           <div className={`rounded-xl border border-store-line bg-store-panel p-4 ${total === 0 && (exchange || credit) ? "hidden" : ""}`}>
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-store-muted">Payment <span className="font-normal normal-case">(tap two to split)</span></p>
+            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-store-muted">Payment</p>
             <div className="grid grid-cols-4 gap-2">
               {PAYS.map((p) => (
-                <button key={p.k} onClick={() => togglePay(p.k)} aria-pressed={pays.includes(p.k)}
-                        className={`h-11 rounded-lg border text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-store-nomad/40 ${pays.includes(p.k) ? "border-store-nomad bg-store-nomad text-white" : "border-store-line bg-store-panel text-store-ink hover:bg-store-sunken"}`}>
+                <button key={p.k} onClick={() => setPay(p.k)} aria-pressed={pay === p.k}
+                        className={`h-11 rounded-lg border text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-store-nomad/40 ${pay === p.k ? "border-store-nomad bg-store-nomad text-white" : "border-store-line bg-store-panel text-store-ink hover:bg-store-sunken"}`}>
                   {p.label}
                 </button>
               ))}
