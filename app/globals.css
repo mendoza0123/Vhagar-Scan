@@ -36,8 +36,9 @@ body {
 
 @media print {
   html, body { background: #fff !important; }
-  body * { visibility: hidden; }
-  .print-area, .print-area * { visibility: visible; }
+  /* only on the label / carton sheets — everywhere else (bill, receipt) print the page */
+  body:has(.print-area) * { visibility: hidden; }
+  body:has(.print-area) :is(.print-area, .print-area *) { visibility: visible; }
   .print-area { position: absolute; inset: 0; margin: 0; padding: 0; max-width: none; }
   .no-print { display: none !important; }
 }

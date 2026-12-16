@@ -59,7 +59,7 @@ export default async function InventoryStylePage({ params, searchParams }: { par
               {piece.status === "void" ? <b>old sticker, replaced by a new one</b>
                 : piece.status === "sold" ? (
                   <b>sold{piece.bill_no && (piece.sale_loc === STORE_LOCATION
-                    ? <> on <Link href={`/sale/${piece.sale_id}`} className="underline">{piece.bill_no}</Link></>
+                    ? <> on <Link href={`/bills?bill=${piece.sale_id}`} className="underline">{piece.bill_no}</Link></>
                     : ` on ${piece.bill_no}`)}</b>)
                 : onFloor ? <b>in this store</b>
                 : <b>in {piece.loc_name}, not in this store&apos;s stock</b>}
@@ -113,7 +113,7 @@ export default async function InventoryStylePage({ params, searchParams }: { par
                     <span className="w-24 shrink-0 text-xs text-store-muted">{m.at}</span>
                     <span className="min-w-0 flex-1">
                       <span className="font-medium">{WHAT[m.reason] ?? m.reason.replace(/_/g, " ")}</span> <span className="text-store-muted">· {m.size}</span>
-                      {m.bill_no && <> · <Link href={`/sale/${m.sale_id}`} className="font-mono text-xs font-semibold text-store-nomad hover:underline">{m.bill_no}</Link></>}
+                      {m.bill_no && <> · <Link href={`/bills?bill=${m.sale_id}`} className="font-mono text-xs font-semibold text-store-nomad hover:underline">{m.bill_no}</Link></>}
                       {m.created_by && <span className="block truncate text-xs text-store-muted">{m.created_by}</span>}
                     </span>
                     <span className={`font-semibold tabular-nums ${m.delta > 0 ? "text-store-ok" : "text-store-garnet"}`}>{m.delta > 0 ? `+${m.delta}` : `−${-m.delta}`}</span>

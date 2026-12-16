@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { Download, MessageCircle, Mail, Printer, ReceiptText } from "lucide-react";
 import { normalizePhone } from "@/lib/phone";
 import { staffName } from "@/lib/staff";
 import { useStaffList } from "@/lib/use-staff-list";
@@ -45,6 +46,9 @@ type Props = {
   canVoid?: boolean; // store POS: managers only (the API enforces it too)
   lockSoldBy?: boolean; // store POS: sold-by is the signed-in seller, not editable
   receiptHref?: string; // store POS: the 3-inch thermal receipt
+  panel?: boolean; // the side panel of the store's Bills screen
+  exchangeHref?: string; // panel: set when this bill can be exchanged
+  children?: React.ReactNode; // panel: what sold, customer — between the buttons
 };
 
 const PM_LABEL: Record<string, string> = { cash: "Cash", card: "Card", upi: "UPI", other: "Other" };
@@ -227,57 +231,7 @@ export default function BillActions(p: Props) {
     else alert("Could not save changes.");
   };
 
-  return (
-    <div className="print:hidden">
-      {p.status === "void" && (
-        <p className="mb-2 rounded-lg bg-rose-100 px-3 py-2 text-center text-sm font-semibold text-rose-700">
-          This bill was voided — stock restored.
-        </p>
-      )}
-      <div className="grid grid-cols-2 gap-2">
-        <button onClick={downloadPdf} disabled={busy === "pdf"} className="btn btn-primary col-span-2">
-          {busy === "pdf" ? "Preparing…" : "⬇ 1 · Download PDF"}
-        </button>
-        <p className="col-span-2 -mb-1 text-center text-xs text-slate-400">
-          then send it below and attach the downloaded PDF
-        </p>
-        <button
-          onClick={whatsappBill}
-          disabled={!p.customerPhone}
-          title={p.customerPhone ? `Open WhatsApp chat with ${p.customerPhone}` : "Add the customer's mobile (Edit) first"}
-          className="btn btn-ghost col-span-2 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {p.customerPhone ? `📱 2 · WhatsApp → ${p.customerPhone}` : "📱 WhatsApp — no mobile on bill"}
-        </button>
-        <button
-          onClick={emailBill}
-          disabled={!p.customerEmail}
-          title={p.customerEmail ? `Email to ${p.customerEmail}` : "Add the customer's email (Edit) first"}
-          className="btn btn-ghost col-span-2 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {p.customerEmail ? `✉️ 2 · Email → ${p.customerEmail}` : "✉️ Email — no email on bill"}
-        </button>
-        <button onClick={sharePdf} disabled={busy === "pdf"} className="btn btn-ghost">
-          {busy === "pdf" ? "Preparing…" : "📤 Share PDF"}
-        </button>
-        <button onClick={() => window.print()} className="btn btn-ghost">🖨 Print</button>
-        {p.receiptHref && (
-          <Link href={p.receiptHref} className="btn btn-ghost col-span-2 text-center">🧾 3-inch receipt</Link>
-        )}
-        {p.status === "completed" && (
-          <>
-            <button onClick={() => setEditing(true)} className="btn btn-ghost">✎ Edit</button>
-            {p.canVoid !== false && (
-              <button onClick={voidSale} disabled={busy === "void"} className="btn btn-ghost !text-rose-600">
-                {busy === "void" ? "Voiding…" : "↩ Void & restock"}
-              </button>
-            )}
-          </>
-        )}
-        <Link href="/sell" className="btn btn-ghost col-span-2 text-center">＋ New sale</Link>
-      </div>
-
-      {editing && (
+  const editModal = editing && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-0 sm:items-center sm:p-4" onClick={() => setEditing(false)}>
           <div className="w-full max-w-md rounded-t-3xl bg-white p-5 sm:rounded-3xl" onClick={(e) => e.stopPropagation()}>
             <h3 className="text-lg font-bold text-brand">Edit bill</h3>
@@ -357,7 +311,96 @@ export default function BillActions(p: Props) {
             </div>
           </div>
         </div>
+      );
+
+  if (p.panel) {
+    const short = "[@media(max-height:720px)]:h-9";
+    const btn = `inline-flex h-11 min-w-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-store-line bg-store-panel px-2 text-sm font-medium hover:bg-store-sunken focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-store-nomad/40 disabled:cursor-not-allowed disabled:opacity-45 ${short}`;
+    const missing = [!p.customerPhone && "mobile", !p.customerEmail && "email"].filter(Boolean).join(" or ");
+    return (
+      <div className="flex min-h-0 flex-1 flex-col gap-3 print:hidden">
+        {p.status === "void" && (
+          <p className="rounded-lg bg-rose-100 px-3 py-2 text-center text-sm font-semibold text-rose-700">Voided — stock restored.</p>
+        )}
+        <div className="grid grid-cols-2 gap-2">
+          <button onClick={downloadPdf} disabled={busy === "pdf"}
+                  className={`col-span-2 inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-store-nomad text-sm font-semibold text-white hover:bg-store-nomad-2 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-store-nomad/30 ${short}`}>
+            <Download className="h-4 w-4" aria-hidden /> {busy === "pdf" ? "Preparing…" : "Download PDF"}
+          </button>
+          <button onClick={whatsappBill} disabled={!p.customerPhone} className={btn}><MessageCircle className="h-4 w-4" aria-hidden /> WhatsApp</button>
+          <button onClick={emailBill} disabled={!p.customerEmail} className={btn}><Mail className="h-4 w-4" aria-hidden /> Email</button>
+          <button onClick={() => window.print()} className={btn}><Printer className="h-4 w-4" aria-hidden /> Print A4</button>
+          {p.receiptHref && <Link href={p.receiptHref} className={btn}><ReceiptText className="h-4 w-4 shrink-0" aria-hidden /> 3″ receipt</Link>}
+          <p className="col-span-2 text-xs text-store-muted [@media(max-height:720px)]:hidden">
+            WhatsApp and email open a message — attach the downloaded PDF.{missing && ` No ${missing} on this bill.`}
+          </p>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">{p.children}</div>
+        <div className="flex gap-2 border-t border-store-line pt-3">
+          {p.exchangeHref && <Link href={p.exchangeHref} className={`${btn} flex-1`}>Exchange</Link>}
+          {p.status === "completed" && <button onClick={() => setEditing(true)} className={`${btn} flex-1`}>Edit</button>}
+          {p.status === "completed" && p.canVoid !== false && (
+            <button onClick={voidSale} disabled={busy === "void"} title="Void and restock" className={`${btn} flex-1 text-store-garnet`}>
+              {busy === "void" ? "Voiding…" : "Void"}
+            </button>
+          )}
+        </div>
+        {editModal}
+      </div>
+    );
+  }
+
+  return (
+    <div className="print:hidden">
+      {p.status === "void" && (
+        <p className="mb-2 rounded-lg bg-rose-100 px-3 py-2 text-center text-sm font-semibold text-rose-700">
+          This bill was voided — stock restored.
+        </p>
       )}
+      <div className="grid grid-cols-2 gap-2">
+        <button onClick={downloadPdf} disabled={busy === "pdf"} className="btn btn-primary col-span-2">
+          {busy === "pdf" ? "Preparing…" : "⬇ 1 · Download PDF"}
+        </button>
+        <p className="col-span-2 -mb-1 text-center text-xs text-slate-400">
+          then send it below and attach the downloaded PDF
+        </p>
+        <button
+          onClick={whatsappBill}
+          disabled={!p.customerPhone}
+          title={p.customerPhone ? `Open WhatsApp chat with ${p.customerPhone}` : "Add the customer's mobile (Edit) first"}
+          className="btn btn-ghost col-span-2 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {p.customerPhone ? `📱 2 · WhatsApp → ${p.customerPhone}` : "📱 WhatsApp — no mobile on bill"}
+        </button>
+        <button
+          onClick={emailBill}
+          disabled={!p.customerEmail}
+          title={p.customerEmail ? `Email to ${p.customerEmail}` : "Add the customer's email (Edit) first"}
+          className="btn btn-ghost col-span-2 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {p.customerEmail ? `✉️ 2 · Email → ${p.customerEmail}` : "✉️ Email — no email on bill"}
+        </button>
+        <button onClick={sharePdf} disabled={busy === "pdf"} className="btn btn-ghost">
+          {busy === "pdf" ? "Preparing…" : "📤 Share PDF"}
+        </button>
+        <button onClick={() => window.print()} className="btn btn-ghost">🖨 Print</button>
+        {p.receiptHref && (
+          <Link href={p.receiptHref} className="btn btn-ghost col-span-2 text-center">🧾 3-inch receipt</Link>
+        )}
+        {p.status === "completed" && (
+          <>
+            <button onClick={() => setEditing(true)} className="btn btn-ghost">✎ Edit</button>
+            {p.canVoid !== false && (
+              <button onClick={voidSale} disabled={busy === "void"} className="btn btn-ghost !text-rose-600">
+                {busy === "void" ? "Voiding…" : "↩ Void & restock"}
+              </button>
+            )}
+          </>
+        )}
+        <Link href="/sell" className="btn btn-ghost col-span-2 text-center">＋ New sale</Link>
+      </div>
+
+      {editModal}
     </div>
   );
 }

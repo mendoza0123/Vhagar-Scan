@@ -554,7 +554,7 @@ export default function CounterPage() {
               <ul className="divide-y divide-store-line">
                 {recent.map((r) => (
                   <li key={r.id}>
-                    <Link href={`/sale/${r.id}`} className="flex min-h-[44px] items-center gap-3 px-4 py-2 text-sm hover:bg-store-sunken">
+                    <Link href={`/bills?bill=${r.id}`} className="flex min-h-[44px] items-center gap-3 px-4 py-2 text-sm hover:bg-store-sunken">
                       <span className="font-mono text-xs text-store-muted">{r.bill_no}</span>
                       <span className="min-w-0 flex-1 truncate">{r.customer_name || "—"}</span>
                       <span className="text-xs text-store-muted">{timeOf(r.created_at)}</span>
@@ -611,7 +611,7 @@ export default function CounterPage() {
                  className="col-span-2 flex h-12 items-center justify-center gap-2 rounded-xl border-2 border-store-nomad font-semibold text-store-nomad hover:bg-store-sunken">
                 <Printer className="h-5 w-5" aria-hidden /> Print receipt
               </a>
-              <Link href={`/sale/${done.id}`} className="flex h-12 items-center justify-center rounded-xl border border-store-line font-semibold hover:bg-store-sunken">
+              <Link href={`/bills?bill=${done.id}`} className="flex h-12 items-center justify-center rounded-xl border border-store-line font-semibold hover:bg-store-sunken">
                 Open bill
               </Link>
               <button autoFocus onClick={() => { setDone(null); focusScan(); }}

@@ -20,7 +20,7 @@ export default function ReceiptActions({ id, autoPrint }: { id: number; autoPrin
       <button onClick={() => window.print()} className={`${btn} bg-store-nomad text-white`}>
         <Printer className="h-4 w-4" aria-hidden /> Print receipt
       </button>
-      <Link href={`/sale/${id}`} className={`${btn} border border-store-line bg-white`}>
+      <Link href={`/bills?bill=${id}`} className={`${btn} border border-store-line bg-white`}>
         <FileText className="h-4 w-4" aria-hidden /> Full bill
       </Link>
       <Link href="/counter" className={`${btn} border border-store-line bg-white`}>

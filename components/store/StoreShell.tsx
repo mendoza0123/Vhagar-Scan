@@ -68,9 +68,9 @@ export default function StoreShell({
 
   return (
     <UserCtx.Provider value={user}>
-      <div className="flex h-dvh flex-col bg-store-canvas font-[family-name:var(--font-lexend)] text-store-ink">
+      <div className="flex h-dvh flex-col bg-store-canvas print:h-auto print:bg-white font-[family-name:var(--font-lexend)] text-store-ink">
         {/* ---------- title bar ---------- */}
-        <header className="flex h-14 shrink-0 items-center gap-4 bg-store-nomad px-4 text-store-dune lg:h-12">
+        <header className="flex h-14 shrink-0 print:hidden items-center gap-4 bg-store-nomad px-4 text-store-dune lg:h-12">
           <Link href="/" className="flex items-center gap-3 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-store-dune/50">
             <span className="text-sm font-semibold tracking-[0.35em] text-white">VHAGAR</span>
             <span className="hidden h-4 w-px bg-store-dune/30 sm:block" aria-hidden />
@@ -99,7 +99,7 @@ export default function StoreShell({
           </span>
         </header>
 
-        <div className="flex min-h-0 flex-1">
+        <div className="flex min-h-0 flex-1 print:block">
           {/* ---------- module sidebar (PC) ---------- */}
           <nav aria-label="Modules" className="hidden w-56 shrink-0 flex-col border-r border-store-line bg-store-panel p-3 lg:flex">
             <p className="px-3 pb-2 pt-1 text-[11px] font-semibold uppercase tracking-[0.18em] text-store-muted">Store</p>
@@ -118,11 +118,11 @@ export default function StoreShell({
           </nav>
 
           {/* ---------- work area ---------- */}
-          <main className="min-w-0 flex-1 overflow-y-auto pb-20 lg:pb-0">{children}</main>
+          <main className="min-w-0 flex-1 overflow-y-auto pb-20 lg:pb-0 print:overflow-visible print:pb-0">{children}</main>
         </div>
 
         {/* ---------- bottom tabs (phone) ---------- */}
-        <nav aria-label="Modules" className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-store-line bg-store-panel pb-[env(safe-area-inset-bottom)] lg:hidden">
+        <nav aria-label="Modules" className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-store-line bg-store-panel pb-[env(safe-area-inset-bottom)] lg:hidden print:hidden">
           {NAV.slice(0, PHONE_TABS).map(({ href, label, icon: Icon }) => (
             <Link key={href} href={href} aria-current={active(href) ? "page" : undefined}
                   className={`flex min-h-[56px] flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${active(href) ? "text-store-nomad" : "text-store-muted"}`}>

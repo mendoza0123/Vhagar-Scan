@@ -100,7 +100,7 @@ export default async function StoreHome({ userName }: { userName: string }) {
                   {recent.map((b) => (
                     <tr key={b.id} className="hover:bg-store-canvas">
                       <td className="px-4 py-3">
-                        <Link href={`/sale/${b.id}`} className="font-mono text-xs font-semibold text-store-nomad hover:underline">{b.bill_no}</Link>
+                        <Link href={`/bills?bill=${b.id}`} className="font-mono text-xs font-semibold text-store-nomad hover:underline">{b.bill_no}</Link>
                         <span className="block text-xs text-store-muted">{b.at}</span>
                       </td>
                       <td className="max-w-[12rem] truncate px-4 py-3">{b.customer_name || "—"}</td>
@@ -122,7 +122,7 @@ export default async function StoreHome({ userName }: { userName: string }) {
                   { href: "/counter", label: "Bill a customer", sub: "Scan tags at the counter", Icon: ScanBarcode },
                   { href: "/exchange", label: "Exchange a piece", sub: "Scan its tag or find the bill", Icon: Repeat },
                   { href: "/inventory", label: "Check the stock", sub: "Sizes in store, scan a tag", Icon: Package },
-                  { href: "/bills", label: "Find a bill", sub: "Today, yesterday or any day", Icon: ReceiptText },
+                  { href: "/bills", label: "Find a bill", sub: "By day, name, mobile or item", Icon: ReceiptText },
                 ].map(({ href, label, sub, Icon }) => (
                   <Link key={href} href={href}
                         className="flex min-h-[56px] items-center gap-3 rounded-xl border border-store-line px-3 py-2 hover:border-store-nomad/40 hover:bg-store-canvas focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-store-nomad/30">

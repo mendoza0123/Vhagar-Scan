@@ -1,143 +1,112 @@
 import Link from "next/link";
-import { Search, Download } from "lucide-react";
-import { sql } from "@/lib/db";
-import { money, dayFilter } from "@/lib/format";
-import { STORE_LOCATION } from "@/lib/store-mode";
-import { PageHeader } from "@/components/store/StoreShell";
+import { billDateTime, money } from "@/lib/format";
+import { billFilters, filterBills, sumBills, payName } from "@/lib/bill-filters";
+import { listStoreBills, SEARCH_CAP, DATE_CAP } from "@/lib/store-bills";
+import { storeUser, isManager } from "@/lib/store-user";
+import BillsScreen from "@/components/store/BillsScreen";
+import FitBill from "@/components/store/FitBill";
+import BillActions from "@/app/sale/[id]/BillActions";
+import { getSale, billNoOf, billActionProps, BillStyle, BillDoc, type Sale, type SaleItem } from "@/app/sale/[id]/bill";
 
 export const dynamic = "force-dynamic";
 
-// Store bills: one day at a time (today by default), or a search across all of the
-// store's bills. Only this store's bills — the booth's are never shown here.
-type Row = { id: number; bill_no: string; customer_name: string | null; customer_phone: string | null; sold_by: string | null;
-  payment_method: string | null; total: number; status: string; exchange: boolean; at: string; day: string; pcs: number };
+export default async function BillsPage({ searchParams }: { searchParams: Record<string, string | undefined> }) {
+  const f = billFilters(searchParams);
+  const all = await listStoreBills(f);
+  const rows = filterBills(all, f);
+  const sellers = [...new Set([...all.map((r) => r.sold_by), f.by].filter(Boolean) as string[])].sort();
+  const cap = f.q ? SEARCH_CAP : DATE_CAP;
 
-const Tag = () => <span className="ml-2 inline-block rounded-full bg-amber-100 px-2 py-0.5 font-sans text-[11px] font-semibold text-amber-900">Exchange</span>;
+  // the bill asked for, else the newest in the list
+  const asked = Number(searchParams.bill);
+  const linked = Number.isInteger(asked) && asked > 0 ? asked : null;
+  const sale = (linked ? await getSale(linked) : null) ?? (rows[0] ? await getSale(rows[0].id) : null);
 
-export default async function BillsPage({ searchParams }: { searchParams: { date?: string; q?: string } }) {
-  const loc = STORE_LOCATION!;
-  const q = (searchParams.q || "").trim();
-  const date = searchParams.date || "today";
-  const day = dayFilter(date);
-  const like = `%${q}%`;
-  const rows = (q.length >= 2
-    ? await sql`
-        SELECT s.id, s.bill_no, s.customer_name, s.customer_phone, s.sold_by, s.payment_method, s.total::float8 AS total, s.status, s.exchange_of IS NOT NULL AS exchange,
-               to_char(s.created_at AT TIME ZONE 'Asia/Kolkata', 'HH24:MI') AS at,
-               to_char(s.created_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon') AS day,
-               (SELECT COALESCE(SUM(qty), 0)::int FROM sale_items si WHERE si.sale_id = s.id) AS pcs
-        FROM sales s
-        WHERE s.location = ${loc} AND NOT s.is_test
-          AND (s.bill_no ILIKE ${like} OR s.prev_bill_no ILIKE ${like} OR s.customer_name ILIKE ${like} OR s.customer_phone ILIKE ${like}
-               OR EXISTS (SELECT 1 FROM sale_items si WHERE si.sale_id = s.id AND (si.name ILIKE ${like} OR si.variant_sku ILIKE ${like})))
-        ORDER BY s.id DESC LIMIT 200`
-    : await sql`
-        SELECT s.id, s.bill_no, s.customer_name, s.customer_phone, s.sold_by, s.payment_method, s.total::float8 AS total, s.status, s.exchange_of IS NOT NULL AS exchange,
-               to_char(s.created_at AT TIME ZONE 'Asia/Kolkata', 'HH24:MI') AS at,
-               to_char(s.created_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon') AS day,
-               (SELECT COALESCE(SUM(qty), 0)::int FROM sale_items si WHERE si.sale_id = s.id) AS pcs
-        FROM sales s
-        WHERE s.location = ${loc} AND NOT s.is_test
-          AND (s.created_at AT TIME ZONE 'Asia/Kolkata')::date
-              = COALESCE(${day?.exact ?? null}::date, (now() AT TIME ZONE 'Asia/Kolkata')::date - ${day?.back ?? 0}::int)
-        ORDER BY s.id DESC`) as Row[];
+  return (
+    <BillsScreen filters={f} rows={rows} totals={sumBills(rows)} sellers={sellers} selectedId={sale ? Number(sale.id) : null}
+                 linkedBill={linked} capped={all.length >= cap ? cap : null}>
+      {sale ? <BillDetail sale={sale} canVoid={isManager(await storeUser())} />
+            : <p className="m-auto text-sm text-store-muted">No bill to show.</p>}
+    </BillsScreen>
+  );
+}
 
-  const live = rows.filter((r) => r.status === "completed");
-  const total = live.reduce((n, r) => n + r.total, 0);
-  const pcs = live.reduce((n, r) => n + r.pcs, 0);
-  const label = q.length >= 2 ? `Search “${q}”` : date === "today" ? "Today" : date === "yesterday" ? "Yesterday" : day?.exact ?? date;
-  const chip = (d: string, text: string) => (
-    <Link href={`/bills?date=${d}`} aria-current={!q && date === d ? "page" : undefined}
-          className={`inline-flex h-10 items-center rounded-lg px-4 text-sm font-medium ${!q && date === d ? "bg-store-nomad text-white" : "border border-store-line bg-store-panel hover:bg-store-sunken"}`}>
-      {text}
+function BillDetail({ sale, canVoid }: { sale: Sale; canVoid: boolean }) {
+  const billNo = billNoOf(sale);
+  const items = sale.items as SaleItem[];
+  const sold = items.filter((l) => l.qty > 0);
+  const pcs = sold.reduce((n, l) => n + l.qty, 0);
+  const exchangedOn = (sale.exchanged_on as { id: number; no: string }[] | null) ?? [];
+  const given = sale.credit_issued > 0 ? (sale.given as { no: string; till: string } | null) : null;
+  const open = (
+    <Link href={`/sale/${sale.id}`} className="inline-flex h-11 shrink-0 items-center rounded-lg border border-store-line bg-store-panel px-3 text-sm font-medium hover:bg-store-sunken">
+      Open full size
     </Link>
+  );
+  const label = "mb-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-store-muted";
+  const row = (k: string, v: React.ReactNode) => (
+    <><dt className="text-store-muted">{k}</dt><dd className="min-w-0 break-words">{v || "—"}</dd></>
   );
 
   return (
     <>
-      <PageHeader
-        title="Bills"
-        subtitle={`${label} · ${live.length} bill${live.length === 1 ? "" : "s"} · ${pcs} pcs · ${money(total)}`}
-        actions={
-          <a href={`/api/sales/export?date=${encodeURIComponent(date)}`}
-             className="inline-flex h-10 items-center gap-2 rounded-lg border border-store-line bg-store-panel px-4 text-sm font-medium hover:bg-store-sunken">
-            <Download className="h-4 w-4" aria-hidden /> CSV
-          </a>
-        }
-      />
-      <div className="space-y-3 px-4 pb-6 lg:px-6">
-        <div className="flex flex-wrap items-center gap-2">
-          {chip("today", "Today")}
-          {chip("yesterday", "Yesterday")}
-          <form action="/bills" className="flex items-center gap-2">
-            <label className="sr-only" htmlFor="bill-date">Pick a day</label>
-            <input id="bill-date" type="date" name="date" defaultValue={day?.exact ?? ""}
-                   className="h-10 rounded-lg border border-store-line bg-store-panel px-3 text-sm" />
-            <button className="h-10 rounded-lg border border-store-line bg-store-panel px-3 text-sm font-medium hover:bg-store-sunken">Show</button>
-          </form>
-          <form action="/bills" className="relative ml-auto w-full sm:w-72">
-            <label className="sr-only" htmlFor="bill-q">Search bills</label>
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-store-muted" aria-hidden />
-            <input id="bill-q" name="q" defaultValue={q} placeholder="Bill no, customer, mobile, item…"
-                   className="h-10 w-full rounded-lg border border-store-line bg-store-panel pl-9 pr-3 text-sm outline-none focus-visible:border-store-nomad" />
-          </form>
+      <BillStyle />
+      <section aria-label="Bill preview" className="hidden min-w-0 flex-1 flex-col gap-2 p-3 xl:flex print:flex print:p-0">
+        <div className="flex items-center gap-3 print:hidden">
+          <h2 className="flex-1 truncate text-base font-semibold">{billNo} · {billDateTime(sale.created_at)}</h2>
+          {open}
         </div>
+        <FitBill><BillDoc sale={sale} /></FitBill>
+      </section>
 
-        {rows.length === 0 ? (
-          <p className="rounded-2xl border border-dashed border-store-line bg-store-panel px-4 py-14 text-center text-sm text-store-muted">
-            {q ? "No bill matches that." : "No bills for this day."}
-          </p>
-        ) : (
-          <>
-            {/* PC: a table */}
-            <div className="hidden overflow-hidden rounded-2xl border border-store-line bg-store-panel md:block">
-              <table className="w-full text-sm">
-                <thead className="bg-store-sunken text-left text-[11px] uppercase tracking-[0.12em] text-store-muted">
-                  <tr>
-                    <th className="px-4 py-2.5 font-semibold">Bill</th>
-                    <th className="px-4 py-2.5 font-semibold">Time</th>
-                    <th className="px-4 py-2.5 font-semibold">Customer</th>
-                    <th className="px-4 py-2.5 font-semibold">Mobile</th>
-                    <th className="px-4 py-2.5 font-semibold">By</th>
-                    <th className="px-4 py-2.5 font-semibold">Paid</th>
-                    <th className="px-4 py-2.5 text-right font-semibold">Pcs</th>
-                    <th className="px-4 py-2.5 text-right font-semibold">Amount</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-store-line">
-                  {rows.map((r) => (
-                    <tr key={r.id} className={`hover:bg-store-canvas ${r.status !== "completed" ? "text-store-muted line-through" : ""}`}>
-                      <td className="px-4 py-3"><Link href={`/sale/${r.id}`} className="font-mono text-xs font-semibold text-store-nomad hover:underline">{r.bill_no}</Link>{r.exchange && <Tag />}</td>
-                      <td className="px-4 py-3 tabular-nums text-store-muted">{q ? `${r.day}, ` : ""}{r.at}</td>
-                      <td className="max-w-[14rem] truncate px-4 py-3">{r.customer_name || "—"}</td>
-                      <td className="px-4 py-3 tabular-nums text-store-muted">{r.customer_phone || "—"}</td>
-                      <td className="px-4 py-3 text-store-muted">{r.sold_by || "—"}</td>
-                      <td className="px-4 py-3 capitalize text-store-muted">{r.payment_method === "none" ? "Nothing due" : r.payment_method || "—"}</td>
-                      <td className="px-4 py-3 text-right tabular-nums">{r.pcs}</td>
-                      <td className="px-4 py-3 text-right font-semibold tabular-nums">{money(r.total)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            {/* phone: cards */}
-            <ul className="space-y-2 md:hidden">
-              {rows.map((r) => (
-                <li key={r.id}>
-                  <Link href={`/sale/${r.id}`} className={`flex items-center gap-3 rounded-2xl border border-store-line bg-store-panel p-4 ${r.status !== "completed" ? "opacity-60" : ""}`}>
-                    <span className="min-w-0 flex-1">
-                      <span className="block font-mono text-xs font-semibold text-store-nomad">{r.bill_no}{r.exchange && <Tag />}</span>
-                      <span className="block truncate text-sm font-medium">{r.customer_name || "—"}</span>
-                      <span className="block text-xs text-store-muted">{q ? `${r.day}, ` : ""}{r.at} · {r.pcs} pcs · {r.sold_by || "—"}</span>
-                    </span>
-                    <span className="text-base font-semibold tabular-nums">{money(r.total)}</span>
-                  </Link>
-                </li>
+      <aside aria-label="Bill actions and details" className="flex min-h-0 min-w-0 flex-1 flex-col bg-store-panel p-3 xl:w-[280px] xl:flex-none xl:border-l xl:border-store-line 2xl:w-[340px] print:hidden">
+        <div className="mb-2 flex items-center gap-2 xl:hidden">
+          <h2 className="flex-1 truncate text-base font-semibold">{billNo}</h2>
+          {open}
+        </div>
+        <BillActions key={sale.id} {...billActionProps(sale, canVoid)} panel
+                     exchangeHref={sale.status === "completed" && sold.length > 0 ? `/exchange?bill=${encodeURIComponent(billNo)}` : undefined}>
+          <p className={label}>Sold · {pcs} pc{pcs === 1 ? "" : "s"}</p>
+          <ul className="space-y-1.5">
+            {items.map((l, i) => (
+              <li key={l.variant_sku + i} className="flex items-center gap-2.5 rounded-xl border border-store-line p-1.5">
+                {l.image_url ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={l.image_url} alt="" referrerPolicy="no-referrer" className="h-14 w-11 shrink-0 rounded-md bg-store-sunken object-cover [@media(max-height:720px)]:h-11 [@media(max-height:720px)]:w-9" />
+                ) : (
+                  <span className="flex h-14 w-11 shrink-0 items-center justify-center rounded-md bg-store-sunken font-bold text-store-muted [@media(max-height:720px)]:h-11 [@media(max-height:720px)]:w-9">{(l.name || "?").charAt(0)}</span>
+                )}
+                <span className="min-w-0 text-sm leading-tight">
+                  <span className="block truncate font-semibold">{l.qty < 0 && "Returned: "}{l.name}</span>
+                  <span className="block">Size {l.size} · {Math.abs(l.qty)} × {money(l.unit_price)}</span>
+                  <span className="block truncate font-mono text-[11px] text-store-muted">{l.variant_sku}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+
+          <p className={`${label} mt-3`}>Customer</p>
+          <dl className="grid grid-cols-[4.5rem_1fr] gap-x-2 gap-y-0.5 text-sm">
+            {row("Name", sale.customer_name)}
+            {row("Mobile", sale.customer_phone)}
+            {row("Email", sale.customer_email)}
+            {row("Paid by", payName(sale.payment_method))}
+            {row("Sold by", sale.sold_by)}
+            {sale.note && row("Note", sale.note)}
+          </dl>
+
+          {(sale.prev_bill_no || sale.approved_by || exchangedOn.length > 0 || given) && (
+            <div className="mt-3 space-y-0.5 rounded-xl bg-store-sunken p-2.5 text-xs">
+              {sale.prev_bill_no && <p>First billed on the booth POS as <b className="font-mono">{sale.prev_bill_no}</b></p>}
+              {sale.approved_by && <p>Exchange approved by <b>{sale.approved_by}</b></p>}
+              {exchangedOn.map((x) => (
+                <p key={x.id}>Exchanged on <Link href={`/bills?bill=${x.id}`} className="font-mono font-semibold underline">{x.no}</Link></p>
               ))}
-            </ul>
-          </>
-        )}
-      </div>
+              {given && <p>Credit note <b className="font-mono">{given.no}</b> · {money(sale.credit_issued)} · till {given.till}</p>}
+            </div>
+          )}
+        </BillActions>
+      </aside>
     </>
   );
 }

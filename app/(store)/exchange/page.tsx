@@ -200,7 +200,7 @@ export default function ExchangePage() {
                       <p className="truncate text-xs text-store-muted">{c.customer_name || "—"} · {c.customer_phone || "—"}</p>
                       <p className="mt-1 flex items-center justify-between gap-2 text-xs">
                         <span className={`rounded-full px-2 py-0.5 font-semibold ${CN_STATE[c.state].cls}`}>{CN_STATE[c.state].text}</span>
-                        <span className="text-store-muted">till {c.valid_until} · <Link href={`/sale/${c.sale_id}`} className="font-medium text-store-nomad hover:underline">{c.bill_no}</Link></span>
+                        <span className="text-store-muted">till {c.valid_until} · <Link href={`/bills?bill=${c.sale_id}`} className="font-medium text-store-nomad hover:underline">{c.bill_no}</Link></span>
                       </p>
                     </li>
                   ))}
