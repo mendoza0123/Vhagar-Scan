@@ -4,6 +4,7 @@ import { sql } from "@/lib/db";
 import { money } from "@/lib/format";
 import { STORE_LOCATION } from "@/lib/store-mode";
 import { PageHeader } from "@/components/store/StoreShell";
+import TrainingVideo from "@/components/store/TrainingVideo";
 
 // Store Home: today at the store at a glance, straight from the database.
 
@@ -50,10 +51,13 @@ export default async function StoreHome({ userName }: { userName: string }) {
         title={`${hello}, ${userName.split(/\s+/)[0]}`}
         subtitle="Today at Vhagar Retail Store"
         actions={
+          <>
+          <TrainingVideo />
           <Link href="/counter"
                 className="inline-flex h-11 items-center gap-2 rounded-xl bg-store-nomad px-5 text-sm font-semibold text-white shadow-sm hover:bg-store-nomad-2 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-store-nomad/25">
             <ScanBarcode className="h-4 w-4" aria-hidden /> New bill
           </Link>
+          </>
         }
       />
 
