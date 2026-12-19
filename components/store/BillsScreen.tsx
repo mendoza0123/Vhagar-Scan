@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Download, Search, X } from "lucide-react";
@@ -61,6 +61,14 @@ export default function BillsScreen({ filters, rows, totals, sellers, selectedId
   };
 
   const filtered = filters.q || filters.paid || filters.by || filters.type;
+  // serial number of each counted bill: the oldest is 1, so the newest (top of the list) carries the
+  // same number as the count in the header. A voided bill is not counted there, so it gets a dash.
+  const serial = useMemo(() => {
+    const m = new Map<number, number>();
+    let n = 0;
+    for (let i = rows.length - 1; i >= 0; i--) if (rows[i].status === "completed") m.set(rows[i].id, ++n);
+    return m;
+  }, [rows]);
   const select = (label: string, key: "paid" | "by" | "type", options: [string, string][]) => (
     <select aria-label={label} value={filters[key]} onChange={(e) => go({ [key]: e.target.value })}
             className={`${field} min-w-0 px-2 text-xs 2xl:text-sm ${filters[key] ? "border-store-nomad font-semibold" : ""}`}>
@@ -146,6 +154,9 @@ export default function BillsScreen({ filters, rows, totals, sellers, selectedId
               <Link href={`/sale/${r.id}`} onClick={(e) => pick(e, r.id)} aria-current={active === r.id ? "true" : undefined}
                     className={`flex min-h-[48px] items-center gap-3 border-b border-l-4 border-b-store-line border-l-transparent py-1.5 pl-3 pr-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-store-nomad/40 ${
                       active === r.id ? "lg:border-l-store-nomad lg:bg-store-canvas" : "hover:bg-store-canvas"}`}>
+                <span aria-label={serial.has(r.id) ? `Number ${serial.get(r.id)}` : "Not counted"} className="w-7 shrink-0 text-right text-[11px] font-semibold tabular-nums text-store-muted">
+                  {serial.get(r.id) ?? "–"}
+                </span>
                 <span className="min-w-0 flex-1">
                   <span className={`block text-sm font-medium ${r.status !== "completed" ? "text-store-muted line-through" : ""}`}>
                     {r.bill_no}{r.exchange && <Tag>Exchange</Tag>}{r.status !== "completed" && <Tag red>Void</Tag>}
