@@ -11,7 +11,11 @@ function client(): NeonQueryFunction<false, false> {
   if (!url) {
     throw new Error("DATABASE_URL is not set — copy .env.example to .env.local");
   }
-  _client = neon(url);
+  // Never let Next.js keep a query's answer. The driver talks over fetch(), and Next's data cache
+  // saves a fetch() answer for ever, keyed by the query and its values. A page that asked the
+  // database before it touched cookies (Bills) then showed old data: "Yesterday" returned the
+  // answer saved when the same days were asked as "Today" the afternoon before.
+  _client = neon(url, { fetchOptions: { cache: "no-store" } });
   return _client;
 }
 
