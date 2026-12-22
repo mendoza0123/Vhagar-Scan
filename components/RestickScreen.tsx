@@ -136,6 +136,9 @@ export default function RestickScreen({
   const [rowMsg, setRowMsg] = useState<RowMsg | null>(null);
   const [prints, setPrints] = useState<PrintRow[]>([]);
   const [stores, setStores] = useState<StoreLoc[]>([]);
+  // an opened product that was re-stuck before: "choose" asks first, "add" edits its
+  // latest re-stick (only new pieces get stickers), "count" is a whole new re-stick
+  const [mode, setMode] = useState<"choose" | "add" | "count">("count");
 
   const BY_KEY = "vhagar.restick.by";
   useEffect(() => { try { setBy(localStorage.getItem(BY_KEY) || ""); } catch { /* blocked */ } }, []);
@@ -199,7 +202,11 @@ export default function RestickScreen({
       const d = await r.json();
       if (!r.ok) { setError(d?.message || "Couldn't load that product."); return; }
       setStyle(d);
-      if (!keepCounts) { setCounts({}); setRack(null); setRemark(""); setBatchId(newId()); setSaved(null); }
+      if (!keepCounts) {
+        setCounts({}); setRack(null); setRemark(""); setBatchId(newId()); setSaved(null);
+        setEditing(null); setRowMsg(null);
+        setMode((d.batches || []).some((b: RestickBatchRow) => !b.voided_at) ? "choose" : "count");
+      }
     } catch {
       setError("No signal — couldn't load that product. Try again.");
     } finally {
@@ -208,7 +215,7 @@ export default function RestickScreen({
   }, []);
 
   const open = (code: string) => { setError(null); setQ(""); setDesigns([]); setFamily(null); loadStyle(code, false); };
-  const closeStyle = () => { setStyle(null); setCounts({}); setSaved(null); setError(null); };
+  const closeStyle = () => { setStyle(null); setCounts({}); setSaved(null); setError(null); setEditing(null); };
   const refreshAll = () => { loadRecent(); loadGrid(); if (style) loadStyle(style.style_code, true); };
 
   // A re-stick covers the WHOLE product: every size with stock (or codes) is
@@ -222,6 +229,10 @@ export default function RestickScreen({
   );
   const pieces = lines.reduce((a, l) => a + l.n, 0);
   const badCount = lines.some((l) => !Number.isInteger(l.n) || l.n < 0 || l.n > 999);
+  // the product's latest re-stick still in force (batches come newest first), and
+  // how many pieces carry a working sticker now — a new re-stick replaces them all
+  const latest = useMemo(() => style?.batches.find((b) => !b.voided_at) ?? null, [style]);
+  const onPieces = (style?.sizes || []).reduce((a, s) => a + s.codes, 0);
 
   // POS writes need the PIN and a name; the IMS knows who is logged in
   const posReady = () => {
@@ -244,6 +255,7 @@ export default function RestickScreen({
       (diffs.length ? `Set IMS stock to your count?\n\n${diffs.join("\n")}\n\n` : "Every size is the same as IMS.\n\n") +
       `New stickers for all ${pieces} piece${pieces === 1 ? "" : "s"} of ${style.name}: ` +
       lines.map(({ s, n }) => `${s.size} ${n}`).join(" · ") +
+      (onPieces > 0 ? `\n\nThe ${onPieces} sticker number${onPieces === 1 ? "" : "s"} in use now stop working — peel every old sticker and stick the new ones.` : "") +
       (boxCuts.length ? `\n\nBoxes list more than you counted:\n${boxCuts.join("\n")}` : "")
     )) return;
 
@@ -309,7 +321,8 @@ export default function RestickScreen({
     }
     if (changed.length && !confirm(
       `Change the count?\n\n${changed.map((l) => `${l.size}: ${l.counted} → ${editCounts[l.sku]}`).join("\n")}\n\n` +
-      "Stock moves by the difference. Extra pieces get new codes; fewer pieces retire the last codes."
+      "Stock moves by the difference. Extra pieces get new stickers — the stickers already on the pieces keep working. " +
+      "Fewer pieces: the last codes retire (you'll be told which stickers to peel)."
     )) return;
     setBusyId(editing.id);
     try {
@@ -443,6 +456,68 @@ export default function RestickScreen({
     </div>
   );
 
+  // what an edit / void / move of one re-stick answered (with the codes to print or peel)
+  const msgBlock = (b: { id: string }) => {
+    const msg = rowMsg?.id === b.id ? rowMsg : null;
+    if (!msg) return null;
+    return (
+      <div className={msg.tone === "err" ? C.err : C.warn}>
+        <p>{msg.text}</p>
+        {msg.added && msg.added.length > 0 && (
+          <p className="mt-1">
+            {msg.added.length} new sticker{msg.added.length === 1 ? "" : "s"} (<span className="font-mono">{msg.added.join(", ")}</span>) —{" "}
+            {printLink(b.id, "print just these", "font-semibold underline", msg.added)}
+          </p>
+        )}
+        {msg.removed && msg.removed.length > 0 && (
+          <p className="mt-1">Peel these stickers: <span className="font-mono">{msg.removed.join(", ")}</span></p>
+        )}
+      </div>
+    );
+  };
+
+  // Add / remove pieces of a saved re-stick: counts move by the difference, so only
+  // the extra pieces get new stickers and the ones already stuck keep working
+  const editPanel = (busy: boolean) => editing && (
+    <div className={`${C.panel} space-y-3`}>
+      <ul className={C.divide}>
+        {editing.lines.map((l) => {
+          const v = editCounts[l.sku] ?? "";
+          return (
+            <li key={l.sku} className="flex items-center gap-3 py-2">
+              <span className={`flex h-11 w-12 shrink-0 items-center justify-center rounded-lg font-bold ${C.sizeBox}`}>{l.size}</span>
+              <span className="min-w-0 flex-1 text-xs">
+                <span className="flex flex-wrap items-center gap-2">
+                  <span className={C.muted}>counted</span> <b className="text-sm">{l.counted}</b>
+                  <DiffBadge was={l.counted} now={v === "" ? null : Number(v)} />
+                </span>
+                <span className={`block ${C.muted}`}>IMS had {l.ims_qty} before</span>
+              </span>
+              <Stepper value={v} label={l.size} onChange={(f) => setEditCounts((c) => ({ ...c, [l.sku]: f(c[l.sku] ?? "") }))} />
+            </li>
+          );
+        })}
+      </ul>
+      <div className="flex flex-wrap gap-2">
+        {[null, 1, 2, 3, 4, 5].map((r) => (
+          <button key={r ?? 0} onClick={() => setEditRack(r)} className={`${C.chip} ${editRack === r ? C.chipOn : C.chipOff}`}>
+            {r == null ? "No rack" : `Rack ${r}`}
+          </button>
+        ))}
+      </div>
+      <input value={editRemark} onChange={(e) => setEditRemark(e.target.value)} maxLength={200}
+             placeholder="Remark (optional)" className={C.input} />
+      <div className="flex gap-2">
+        <button onClick={saveEdit} disabled={busy} className={`${C.primary} flex-1`}>{busy ? "Saving…" : "Save changes"}</button>
+        <button onClick={() => setEditing(null)} className={`${C.ghost} flex-1`}>Cancel</button>
+      </div>
+    </div>
+  );
+
+  // the re-stick being added to at the top of an opened product: its panel and
+  // messages show there, not a second time in the list below
+  const topId = style && mode === "add" ? latest?.id ?? null : null;
+
   const recentBlock = recent.length > 0 && (
     <div className="min-w-0">
       <h3 className={`mb-2 text-xs font-semibold uppercase ${C.muted}`}>Recent re-sticks</h3>
@@ -450,7 +525,7 @@ export default function RestickScreen({
         {recent.map((b) => {
           const voided = !!b.voided_at;
           const busy = busyId === b.id;
-          const msg = rowMsg?.id === b.id ? rowMsg : null;
+          const atTop = b.id === topId;
           return (
             <li key={b.id} className="space-y-2 px-4 py-3 text-sm">
               <div className="flex items-start gap-3">
@@ -474,9 +549,9 @@ export default function RestickScreen({
               </div>
 
               <div className="flex flex-wrap gap-2">
-                {!voided && (
+                {!voided && !atTop && (
                   <button onClick={() => (editing?.id === b.id ? setEditing(null) : startEdit(b.id))} disabled={busy} className={C.action}>
-                    {editing?.id === b.id ? "Close edit" : "Edit"}
+                    {editing?.id === b.id ? "Close" : "Add / remove pieces"}
                   </button>
                 )}
                 {!voided && <button onClick={() => voidOne(b)} disabled={busy} className={C.action}>Void</button>}
@@ -489,56 +564,8 @@ export default function RestickScreen({
                 {busy && <span className={`self-center text-xs ${C.muted}`}>Working…</span>}
               </div>
 
-              {msg && (
-                <div className={msg.tone === "err" ? C.err : C.warn}>
-                  <p>{msg.text}</p>
-                  {msg.added && msg.added.length > 0 && (
-                    <p className="mt-1">
-                      {msg.added.length} new code{msg.added.length === 1 ? "" : "s"} —{" "}
-                      {printLink(b.id, "print just these", "font-semibold underline", msg.added)}
-                    </p>
-                  )}
-                  {msg.removed && msg.removed.length > 0 && (
-                    <p className="mt-1">Peel these stickers: <span className="font-mono">{msg.removed.join(", ")}</span></p>
-                  )}
-                </div>
-              )}
-
-              {editing?.id === b.id && (
-                <div className={`${C.panel} space-y-3`}>
-                  <ul className={C.divide}>
-                    {editing.lines.map((l) => {
-                      const v = editCounts[l.sku] ?? "";
-                      return (
-                        <li key={l.sku} className="flex items-center gap-3 py-2">
-                          <span className={`flex h-11 w-12 shrink-0 items-center justify-center rounded-lg font-bold ${C.sizeBox}`}>{l.size}</span>
-                          <span className="min-w-0 flex-1 text-xs">
-                            <span className="flex flex-wrap items-center gap-2">
-                              <span className={C.muted}>counted</span> <b className="text-sm">{l.counted}</b>
-                              <DiffBadge was={l.counted} now={v === "" ? null : Number(v)} />
-                            </span>
-                            <span className={`block ${C.muted}`}>IMS had {l.ims_qty} before</span>
-                          </span>
-                          <Stepper value={v} label={l.size} onChange={(f) => setEditCounts((c) => ({ ...c, [l.sku]: f(c[l.sku] ?? "") }))} />
-                        </li>
-                      );
-                    })}
-                  </ul>
-                  <div className="flex flex-wrap gap-2">
-                    {[null, 1, 2, 3, 4, 5].map((r) => (
-                      <button key={r ?? 0} onClick={() => setEditRack(r)} className={`${C.chip} ${editRack === r ? C.chipOn : C.chipOff}`}>
-                        {r == null ? "No rack" : `Rack ${r}`}
-                      </button>
-                    ))}
-                  </div>
-                  <input value={editRemark} onChange={(e) => setEditRemark(e.target.value)} maxLength={200}
-                         placeholder="Remark (optional)" className={C.input} />
-                  <div className="flex gap-2">
-                    <button onClick={saveEdit} disabled={busy} className={`${C.primary} flex-1`}>{busy ? "Saving…" : "Save changes"}</button>
-                    <button onClick={() => setEditing(null)} className={`${C.ghost} flex-1`}>Cancel</button>
-                  </div>
-                </div>
-              )}
+              {!atTop && msgBlock(b)}
+              {!atTop && editing?.id === b.id && editPanel(busy)}
             </li>
           );
         })}
@@ -707,6 +734,56 @@ export default function RestickScreen({
             <button onClick={closeStyle} className={`${C.ghost} px-3 py-1.5 text-sm`}>← Products</button>
           </div>
 
+          {/* re-stuck before: found pieces are added to that re-stick, not a new one */}
+          {mode === "choose" && latest && (
+            <div className="space-y-3">
+              <p className="text-sm">
+                Re-stuck on <b>{latest.at}</b>{latest.created_by ? ` by ${latest.created_by}` : ""} · {latest.sizes}.
+                {onPieces > 0 && <> {onPieces} piece{onPieces === 1 ? " has a sticker number" : "s have sticker numbers"} now.</>}
+              </p>
+              <button onClick={() => { setMode("add"); startEdit(latest.id); }} className={`${C.primary} block w-full text-left`}>
+                <span className="block">Found more pieces? Add pieces</span>
+                <span className="block text-sm font-normal opacity-90">Only the new pieces get stickers. The stickers already on the pieces keep working.</span>
+              </button>
+              <button onClick={() => setMode("count")} className={`${C.ghost} block w-full text-left`}>
+                <span className="block">Count the whole product again</span>
+                <span className={`block text-sm font-normal ${C.muted}`}>
+                  Every piece gets a new sticker{onPieces > 0 ? `; the ${onPieces} sticker number${onPieces === 1 ? "" : "s"} in use now stop working` : ""}.
+                </span>
+              </button>
+            </div>
+          )}
+
+          {mode === "add" && latest && (
+            <div className="space-y-3">
+              <div>
+                <p className="font-semibold">Add / remove pieces</p>
+                <p className={`text-xs ${C.muted}`}>
+                  Set each size to how many pieces there are now. Extra pieces get new stickers; the stickers already on the
+                  pieces keep working. A size that isn&apos;t listed needs a whole count.
+                </p>
+              </div>
+              {editing?.id === latest.id ? editPanel(busyId === latest.id)
+                : busyId === latest.id ? <p className={`text-sm ${C.muted}`}>Opening…</p> : null}
+              {msgBlock(latest)}
+              <div className="flex gap-2">
+                {editing?.id !== latest.id && rowMsg?.id === latest.id && rowMsg.tone === "ok" && (
+                  <button onClick={closeStyle} className={`${C.ghost} flex-1`}>Next product</button>
+                )}
+                <button onClick={() => { setEditing(null); setRowMsg(null); setMode("choose"); }} className={`${C.ghost} flex-1`}>← Back</button>
+              </div>
+            </div>
+          )}
+
+          {mode === "count" && (<>
+          {latest && onPieces > 0 && !saved && (
+            <p className={C.warn}>
+              <b>Every sticker of this product is replaced.</b> The {onPieces} sticker number{onPieces === 1 ? "" : "s"} in use
+              stop{onPieces === 1 ? "s" : ""} working — peel every old sticker after printing. Only found extra pieces?{" "}
+              <button onClick={() => { setMode("add"); startEdit(latest.id); }} className="font-semibold underline">Add pieces instead</button>
+            </p>
+          )}
+
           <p className={`text-xs ${C.muted}`}>
             Count every piece of a size — boxes and display included. Tap + once per piece, or type the number.
             A size left at — keeps its IMS number. Every piece of the product gets a new sticker.
@@ -784,6 +861,7 @@ export default function RestickScreen({
               )}
             </div>
           )}
+          </>)}
         </div>
       )}
 
