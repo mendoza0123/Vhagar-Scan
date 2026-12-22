@@ -274,7 +274,9 @@ export async function saveRestick(input: SaveInput, by: string | null, source: "
   return row.b as RestickBatch;
 }
 
-export type EditInput = { rack: number | null; remark: string | null; lines: { sku: string; counted: number }[] };
+// seen: only for a size the re-stick didn't list (v32) — the stock the screen showed,
+// so a sale that landed meanwhile can't make the typed total add the wrong number
+export type EditInput = { rack: number | null; remark: string | null; lines: { sku: string; counted: number; seen: number | null }[] };
 
 // PATCH body → clean input or an error message. lines may be empty (rack/remark only).
 export function parseEdit(b: any): EditInput | string {
@@ -283,10 +285,12 @@ export function parseEdit(b: any): EditInput | string {
   const lines = (Array.isArray(b?.lines) ? b.lines : []).map((l: any) => ({
     sku: String(l?.sku ?? "").trim().toUpperCase(),
     counted: Math.trunc(Number(l?.counted)),
+    seen: l?.seen == null || l?.seen === "" ? null : Math.trunc(Number(l.seen)),
   }));
   if (lines.length > 30) return "Too many sizes in one edit.";
   if (new Set(lines.map((l: any) => l.sku)).size !== lines.length) return "A size is listed twice.";
-  if (lines.some((l: any) => !l.sku || !Number.isFinite(l.counted) || l.counted < 0 || l.counted > 999))
+  if (lines.some((l: any) => !l.sku || !Number.isFinite(l.counted) || l.counted < 0 || l.counted > 999
+                             || (l.seen != null && !Number.isFinite(l.seen))))
     return "Every count must be 0 to 999.";
   const remark = String(b?.remark ?? "").trim().slice(0, 200) || null;
   return { rack, remark, lines };

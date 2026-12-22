@@ -233,6 +233,11 @@ export default function RestickScreen({
   // how many pieces carry a working sticker now — a new re-stick replaces them all
   const latest = useMemo(() => style?.batches.find((b) => !b.voided_at) ?? null, [style]);
   const onPieces = (style?.sizes || []).reduce((a, s) => a + s.codes, 0);
+  // v32: adding to the product's latest re-stick also offers the sizes it didn't
+  // count (no stock that day), so a found piece of one never needs a whole count
+  const extraSizes = editing && style && latest && editing.id === latest.id && editing.style_code === style.style_code
+    ? style.sizes.filter((s) => !editing.lines.some((l) => l.sku === s.sku))
+    : [];
 
   // POS writes need the PIN and a name; the IMS knows who is logged in
   const posReady = () => {
@@ -315,12 +320,18 @@ export default function RestickScreen({
   async function saveEdit() {
     if (!editing || !posReady()) return;
     const changed = editing.lines.filter((l) => editCounts[l.sku] !== "" && Number(editCounts[l.sku]) !== l.counted);
-    if (editing.lines.some((l) => !/^\d{1,3}$/.test(editCounts[l.sku] ?? ""))) {
+    const extraVal = (s: RestickSize) => editCounts[s.sku] ?? String(s.qty);
+    const extraChanged = extraSizes.filter((s) => Number(extraVal(s)) !== s.qty);
+    if (editing.lines.some((l) => !/^\d{1,3}$/.test(editCounts[l.sku] ?? "")) || extraSizes.some((s) => !/^\d{1,3}$/.test(extraVal(s)))) {
       setRowMsg({ id: editing.id, tone: "err", text: "Every size needs a count from 0 to 999." });
       return;
     }
-    if (changed.length && !confirm(
-      `Change the count?\n\n${changed.map((l) => `${l.size}: ${l.counted} → ${editCounts[l.sku]}`).join("\n")}\n\n` +
+    const diffs = [
+      ...changed.map((l) => `${l.size}: ${l.counted} → ${editCounts[l.sku]}`),
+      ...extraChanged.map((s) => `${s.size}: ${s.qty} → ${extraVal(s)} (size added to this re-stick)`),
+    ];
+    if (diffs.length && !confirm(
+      `Change the count?\n\n${diffs.join("\n")}\n\n` +
       "Stock moves by the difference. Extra pieces get new stickers — the stickers already on the pieces keep working. " +
       "Fewer pieces: the last codes retire (you'll be told which stickers to peel)."
     )) return;
@@ -331,12 +342,19 @@ export default function RestickScreen({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           rack: editRack, remark: editRemark,
-          lines: changed.map((l) => ({ sku: l.sku, counted: Number(editCounts[l.sku]) })),
+          lines: [
+            ...changed.map((l) => ({ sku: l.sku, counted: Number(editCounts[l.sku]) })),
+            ...extraChanged.map((s) => ({ sku: s.sku, counted: Number(extraVal(s)), seen: s.qty })),
+          ],
           pin, by,
         }),
       });
       const d = await r.json().catch(() => ({}));
-      if (!r.ok) { setRowMsg({ id: editing.id, tone: "err", text: d.message || "Not saved. Try again." }); return; }
+      if (!r.ok) {
+        setRowMsg({ id: editing.id, tone: "err", text: d.message || "Not saved. Try again." });
+        if (r.status === 409) refreshAll();  // show the stock as it is now; the panel and its counts stay
+        return;
+      }
       setRowMsg({ id: editing.id, tone: "ok", text: "Saved.", added: d.added || [], removed: d.removed || [] });
       setEditing(null);
       refreshAll();
@@ -494,6 +512,23 @@ export default function RestickScreen({
                 <span className={`block ${C.muted}`}>IMS had {l.ims_qty} before</span>
               </span>
               <Stepper value={v} label={l.size} onChange={(f) => setEditCounts((c) => ({ ...c, [l.sku]: f(c[l.sku] ?? "") }))} />
+            </li>
+          );
+        })}
+        {/* v32: sizes this re-stick didn't count (no stock that day) — found pieces go here too */}
+        {extraSizes.map((s) => {
+          const v = editCounts[s.sku] ?? String(s.qty);
+          return (
+            <li key={s.sku} className="flex items-center gap-3 py-2">
+              <span className={`flex h-11 w-12 shrink-0 items-center justify-center rounded-lg font-bold ${C.sizeBox}`}>{s.size}</span>
+              <span className="min-w-0 flex-1 text-xs">
+                <span className="flex flex-wrap items-center gap-2">
+                  <span className={C.muted}>now</span> <b className="text-sm">{s.qty}</b>
+                  <DiffBadge was={s.qty} now={v === "" ? null : Number(v)} />
+                </span>
+                <span className={`block ${C.muted}`}>Not in this re-stick yet</span>
+              </span>
+              <Stepper value={v} label={s.size} onChange={(f) => setEditCounts((c) => ({ ...c, [s.sku]: f(c[s.sku] ?? String(s.qty)) }))} />
             </li>
           );
         })}
@@ -760,7 +795,7 @@ export default function RestickScreen({
                 <p className="font-semibold">Add / remove pieces</p>
                 <p className={`text-xs ${C.muted}`}>
                   Set each size to how many pieces there are now. Extra pieces get new stickers; the stickers already on the
-                  pieces keep working. A size that isn&apos;t listed needs a whole count.
+                  pieces keep working. Sizes this re-stick didn&apos;t count are at the bottom — add found pieces there the same way.
                 </p>
               </div>
               {editing?.id === latest.id ? editPanel(busyId === latest.id)
