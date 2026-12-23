@@ -186,7 +186,9 @@ export default function CounterPage() {
   const net = goods - returned;                                        // what the pieces come to
   const creditUsed = credit ? Math.min(credit.balance, Math.max(net, 0)) : 0;
   const total = Math.max(net, 0) - creditUsed;                         // money to take now
-  const given = Math.max(-net, 0);                                     // goes on a credit note, never cash
+  // The store gives no credit notes and no refunds: what comes back is exchanged piece for piece.
+  // `short` = how much more the new pieces must come to before the exchange can be finished.
+  const short = Math.max(-net, 0);
   // not in this store's stock: billed all the same, brought in when charged (v31)
   const nowhere = cart.filter((l) => l.qty - l.stock > (l.wh ?? 0)).reduce((n, l) => n + l.qty - l.stock - (l.wh ?? 0), 0);
   const unpriced = cart.filter((l) => l.needs_price || l.price <= 0);
@@ -195,6 +197,7 @@ export default function CounterPage() {
   const blocker =
     cart.length === 0 && !exchange ? "Scan a tag to start"
     : unpriced.length ? `${unpriced.length} item${unpriced.length > 1 ? "s have" : " has"} no store price`
+    : short > 0 ? (cart.length === 0 ? "Scan the new pieces" : `Add ${money(short)} more`)
     : !soldBy.trim() ? "Sign in again"
     : !nameOk ? "Enter the customer's name"
     : !phoneOk ? "Enter a valid 10-digit mobile"
@@ -417,7 +420,7 @@ export default function CounterPage() {
                 ))}
                 {cart.length === 0 ? (
                   <tr><td colSpan={5} className={`px-4 text-center text-store-muted ${exchange ? "py-8" : "py-14"}`}>
-                    {exchange ? "Scan the new pieces — or finish now to give a credit note." : "Scan a tag to start a bill."}
+                    {exchange ? "Scan or type the pieces the customer is taking instead." : "Scan a tag to start a bill."}
                   </td></tr>
                 ) : cart.map((l) => {
                   const over = l.qty > l.stock;
@@ -523,10 +526,17 @@ export default function CounterPage() {
             {exchange && <div className="flex justify-between text-sm text-store-muted"><span>Coming back</span><span className="tabular-nums">− {money(returned)}</span></div>}
             {creditUsed > 0 && <div className="flex justify-between text-sm text-store-muted"><span>Credit note {credit?.note_no}</span><span className="tabular-nums">− {money(creditUsed)}</span></div>}
             <div className="flex items-baseline justify-between">
-              <span className="text-sm font-semibold uppercase tracking-wide text-store-muted">{given > 0 ? "Credit note" : exchange || credit ? "To pay" : "Total"}</span>
-              <span className={`text-4xl font-bold tabular-nums ${given > 0 ? "text-store-ok" : ""}`}>{money(given > 0 ? given : total)}</span>
+              <span className="text-sm font-semibold uppercase tracking-wide text-store-muted">{exchange || credit ? "To pay" : "Total"}</span>
+              <span className="text-4xl font-bold tabular-nums">{money(total)}</span>
             </div>
-            {given > 0 && <p className="text-xs text-store-muted">The customer is owed this. It is given as a credit note for their next visit, not as cash.</p>}
+            {short > 0 && (
+              <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">
+                {cart.length === 0
+                  ? `Coming back: ${money(returned)}. Scan or type the pieces the customer takes instead — worth the same or more.`
+                  : `The new pieces are ${money(short)} short. Add pieces worth ${money(short)} more.`}
+                {" "}No credit note, no refund.
+              </p>
+            )}
             {unsure && status === "idle" && (
               <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">
                 The last charge got no answer. Press Charge again — it can&apos;t be billed twice. The bill can&apos;t be changed until then.
@@ -534,7 +544,7 @@ export default function CounterPage() {
             )}
             <button onClick={() => charge()} disabled={!canCharge}
                     className="h-14 w-full rounded-xl bg-store-nomad text-lg font-bold text-white shadow-sm hover:opacity-95 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-store-nomad/30 disabled:cursor-not-allowed disabled:opacity-50">
-              {status === "charging" ? "Charging…" : blocker ?? <>{given > 0 ? `Give credit note ${money(given)}` : total === 0 ? "Finish — nothing to pay" : `Charge ${money(total)}`} <span className="text-sm font-medium opacity-80">(F9)</span></>}
+              {status === "charging" ? "Charging…" : blocker ?? <>{total === 0 ? "Finish — nothing to pay" : `Charge ${money(total)}`} <span className="text-sm font-medium opacity-80">(F9)</span></>}
             </button>
             {(cart.length > 0 || exchange) && (
               <button onClick={() => { if (confirm(unsure ? "The last charge got no answer, so this bill may already have gone through. Check Today's bills first.\n\nClear it anyway?" : "Clear this bill?")) clearBill(); }}

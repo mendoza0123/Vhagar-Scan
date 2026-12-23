@@ -4,8 +4,10 @@ import { normalizePhone } from "@/lib/phone";
 import { STORE_LOCATION, storeInfo } from "@/lib/store-mode";
 import { storeUser, isManager } from "@/lib/store-user";
 import { checkPassword } from "@/lib/password-login";
+import { money } from "@/lib/format";
 
-// One store bill: a sale, an exchange, or both, with an optional credit note.
+// One store bill: a sale, or an exchange (pieces back, pieces out), spending a credit note
+// if the customer has one. No new credit notes are given: an exchange must come to the same or more.
 // Everything happens in one database step, store_checkout() (e:\vhagar-ims\db\
 // ims-store-exchange-v30.sql): sale + returned pieces + credit note + stickers +
 // bill number, all or nothing. The counter's checkoutId makes a retry safe — the
@@ -56,6 +58,31 @@ export async function storeCheckout(req: NextRequest, body: any) {
       const p = info.get(it.sku)?.price ?? (m.needs_price ? null : Number(m.price));
       if (p == null || p <= 0) return bad("needs_price", `${it.sku} has no store price — ask the manager.`, 400, { sku: it.sku });
       it.price = p;
+    }
+  }
+
+  // ---- an exchange never leaves a balance: no credit notes, no refunds ----
+  // The pieces coming back are valued as the database values them (what was paid, less a bill
+  // discount); the new pieces must come to the same or more. The customer pays any extra.
+  if (returns.length && of) {
+    const rows = (await sql`
+      SELECT si.id, si.unit_price::float8 AS unit_price, COALESCE(s.discount, 0)::float8 AS discount,
+             (SELECT COALESCE(SUM(line_total), 0) FROM sale_items WHERE sale_id = s.id AND qty > 0)::float8 AS gross
+        FROM sale_items si JOIN sales s ON s.id = si.sale_id
+       WHERE s.id = ${of} AND si.id = ANY(${returns.map((r) => r.item)}::bigint[]) AND si.qty > 0`) as any[];
+    const line = new Map(rows.map((r) => [Number(r.id), r]));
+    const qtyOf = new Map<number, number>();
+    for (const r of returns) qtyOf.set(r.item, (qtyOf.get(r.item) ?? 0) + r.qty);
+    let back = 0;
+    for (const [item, q] of qtyOf) {
+      const l = line.get(item);
+      if (!l) continue; // not on that bill: store_checkout() says so
+      back += Math.round(l.unit_price * (1 - (l.gross > 0 ? l.discount / l.gross : 0)) * 100) / 100 * q;
+    }
+    const taking = items.reduce((s, i) => s + i.price * i.qty, 0);
+    if (taking < back - 0.01) {
+      const more = Math.round((back - taking) * 100) / 100;
+      return bad("exchange_short", `The pieces coming back are ${money(back)} and the new pieces ${money(taking)}. The store gives no credit note or refund — add pieces worth ${money(more)} more.`, 409, { back, taking, short: more });
     }
   }
 

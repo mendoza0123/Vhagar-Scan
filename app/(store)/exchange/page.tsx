@@ -11,7 +11,8 @@ import { PageHeader } from "@/components/store/StoreShell";
 import { COUNTER_KEY, type ExchangeInBill } from "@/components/store/counter-bill";
 
 // Exchange: find the bill, pick what comes back, then carry on at the Counter —
-// new pieces are scanned there and the difference is paid, or given as a credit note.
+// the replacement pieces are scanned there and the customer pays any extra. The store
+// gives no credit notes and no refunds: the new pieces must come to the same or more.
 
 const CN_STATE: Record<CreditNote["state"], { text: string; cls: string }> = {
   open: { text: "Can be used", cls: "bg-emerald-50 text-emerald-800" },
@@ -87,7 +88,7 @@ export default function ExchangePage() {
     <>
       <PageHeader
         title="Exchange"
-        subtitle={rules ? `Within ${rules.days} days of the bill · ${rules.from} to ${rules.to} · no refund, a balance becomes a credit note` : "No refund — a balance becomes a credit note"}
+        subtitle={rules ? `Within ${rules.days} days of the bill · ${rules.from} to ${rules.to} · exchange only: no refund, no credit note` : "Exchange only — no refund, no credit note"}
       />
       <div className="grid gap-4 px-4 pb-6 pt-2 lg:grid-cols-[minmax(0,1fr)_360px] lg:px-6">
         <section className="min-w-0 space-y-3">
