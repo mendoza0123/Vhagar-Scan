@@ -48,4 +48,5 @@ scripts/run-sql.mjs   `npm run db:schema` / `npm run db:seed`
 ## Conventions
 - Server Components + Route Handlers for data; Client Components only where the camera/interactivity needs them (`"use client"`).
 - Currency from `NEXT_PUBLIC_CURRENCY` (₹). Money as `NUMERIC` in DB; format in UI.
+- **Never let Next.js cache a database answer.** The Neon driver reads over `fetch()`, and Next's data cache keeps a `fetch()` answer for ever (Bills showed old data on 19 Dec 2026). `lib/db.ts` passes `cache: "no-store"`, the root layout sets `fetchCache = "default-no-store"`, and `npm run build` runs `scripts/check-db-no-store.mjs`, which fails if either is removed or a second `neon()` client appears. Always query through `sql` from `@/lib/db`.
 - Keep it shippable over clever — this must be rock-solid for a live 6-day event.

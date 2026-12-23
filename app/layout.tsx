@@ -21,6 +21,10 @@ export const metadata: Metadata = STORE
       appleWebApp: { capable: true, statusBarStyle: "black-translucent", title: "Vhagar" },
     };
 
+// Next.js must never keep an answer for a page: every fetch() is "no-store" unless it asks otherwise.
+// (Without this a page that read the database before cookies showed old bills — see lib/db.ts.)
+export const fetchCache = "default-no-store";
+
 export const viewport: Viewport = {
   themeColor: STORE ? "#22322A" : "#0e4d92",
   width: "device-width",

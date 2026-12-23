@@ -5,7 +5,8 @@
   "description": "Scan-to-bill POS with live inventory for Vhagar Clothing @ Bharat Tex 2026",
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "node scripts/check-db-no-store.mjs && next build",
+    "check:db": "node scripts/check-db-no-store.mjs",
     "start": "next start",
     "lint": "next lint",
     "db:schema": "node scripts/run-sql.mjs db/schema.sql",
