@@ -107,7 +107,8 @@ export default function CounterPage() {
   useEffect(loadRecent, [loadRecent]);
 
   // ---- add a piece by its code (scan, or a pick from the search list) ----
-  const addCode = useCallback(async (raw: string): Promise<boolean> => {
+  // same = "give the same piece again" for an exchange: added by its size code, so no "old sticker" warning
+  const addCode = useCallback(async (raw: string, same = false): Promise<boolean> => {
     const code = raw.trim().toUpperCase();
     if (!code) return false;
     const locked = () => { if (lockRef.current) say("warn", "Not added — finish this bill first, then scan it again."); return lockRef.current; };
@@ -139,8 +140,8 @@ export default function CounterPage() {
         }];
       });
       const missing = inBill > v.qty_on_hand;
-      say(v.old_sticker || missing ? "warn" : "ok",
-        `Added ${v.name} · ${v.size}${missing ? ` — not in this store's stock. It is added to it when you charge${inBill - v.qty_on_hand > wh ? " (not in the warehouse either)" : ""}.` : ""}${v.old_sticker ? " — old sticker" : ""}`);
+      say((v.old_sticker && !same) || missing ? "warn" : "ok",
+        `${same ? "Same piece again:" : "Added"} ${v.name} · ${v.size}${missing ? ` — not in this store's stock. It is added to it when you charge${inBill - v.qty_on_hand > wh ? " (not in the warehouse either)" : ""}.` : ""}${v.old_sticker && !same ? " — old sticker" : ""}`);
       return true;
     } catch {
       say("err", "No signal — tag not added. Scan again.");
@@ -238,6 +239,12 @@ export default function CounterPage() {
       useNote(c);
     } catch { say("err", "No signal — credit note not checked. Try again."); }
   }
+
+  // an exchange for the same piece (a stitching fault, say): one tap puts the same size on the bill again
+  const sameAgain = async (lines: ExchangeInBill["lines"]) => {
+    for (const l of lines) for (let i = 0; i < l.qty; i++) if (!(await addCode(l.sku, true))) return;
+    focusScan();
+  };
 
   const clearBill = () => { setExchange(null); setCredit(null); setCreditText(""); setCart([]); setName(""); setPhone(""); setEmail(""); setPay("upi"); setNote(null); focusScan(); };
 
@@ -402,11 +409,20 @@ export default function CounterPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-store-line">
-                {exchange?.lines.map((l) => (
+                {exchange?.lines.map((l) => {
+                  const back = exchange.lines.filter((x) => x.sku === l.sku).reduce((n, x) => n + x.qty, 0);
+                  const have = cart.find((c) => c.sku === l.sku)?.qty ?? 0;
+                  return (
                   <tr key={`ret-${l.item}`} className="bg-amber-50/70">
                     <td className="px-4 py-3">
                       <p className="font-semibold">{l.name} <span className="font-normal text-store-muted">· {l.size}</span></p>
                       <p className="text-xs font-semibold text-amber-800">Coming back · from {exchange.bill_no}</p>
+                      {have < back && (
+                        <button onClick={() => sameAgain([l])} disabled={unsure}
+                                className="mt-2 h-10 rounded-lg border border-amber-400 bg-white px-3 text-sm font-semibold text-amber-900 hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 disabled:opacity-50">
+                          Give the same piece again{l.qty > 1 ? ` (${l.qty})` : ""}
+                        </button>
+                      )}
                     </td>
                     <td className="px-2 py-3 text-right tabular-nums">{money(l.price)}</td>
                     <td className="px-2 py-3 text-center text-base font-semibold tabular-nums">−{l.qty}</td>
@@ -417,10 +433,21 @@ export default function CounterPage() {
                               className="h-10 w-10 rounded-lg text-store-muted hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300">✕</button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
                 {cart.length === 0 ? (
                   <tr><td colSpan={5} className={`px-4 text-center text-store-muted ${exchange ? "py-8" : "py-14"}`}>
-                    {exchange ? "Scan or type the pieces the customer is taking instead." : "Scan a tag to start a bill."}
+                    {exchange ? (
+                      <>
+                        <p>Scan or type the pieces the customer is taking instead — or give the same piece again.</p>
+                        {exchange.lines.length > 1 && (
+                          <button onClick={() => sameAgain(exchange.lines)} disabled={unsure}
+                                  className="mt-3 h-11 rounded-lg border border-amber-400 bg-white px-4 text-sm font-semibold text-amber-900 hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 disabled:opacity-50">
+                            Give the same pieces again (all {exchange.lines.reduce((n, x) => n + x.qty, 0)})
+                          </button>
+                        )}
+                      </>
+                    ) : "Scan a tag to start a bill."}
                   </td></tr>
                 ) : cart.map((l) => {
                   const over = l.qty > l.stock;
@@ -532,7 +559,7 @@ export default function CounterPage() {
             {short > 0 && (
               <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">
                 {cart.length === 0
-                  ? `Coming back: ${money(returned)}. Scan or type the pieces the customer takes instead — worth the same or more.`
+                  ? `Coming back: ${money(returned)}. Scan or type the pieces the customer takes instead, or give the same piece again — worth the same or more.`
                   : `The new pieces are ${money(short)} short. Add pieces worth ${money(short)} more.`}
                 {" "}No credit note, no refund.
               </p>
