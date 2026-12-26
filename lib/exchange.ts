@@ -2,10 +2,12 @@ import { sql } from "@/lib/db";
 import { STORE_LOCATION } from "@/lib/store-mode";
 
 // Finding a store bill to exchange, and looking up credit notes. The rules (15 days,
-// 12–4 PM, credit note 15 days) live on the store's row in `locations`; the database
-// checks them again when the exchange is billed (store_checkout, v30).
+// credit note 15 days, optional exchange hours) live on the store's row in `locations`;
+// the database checks them again when the exchange is billed (store_checkout, v30).
+// Blank exchange_from / exchange_to = exchanges any time of day (the store's rule since
+// 26 Dec 2026, LD-586); store_checkout's hours check lets everything through on NULL.
 
-export type ExchangeRules = { days: number; credit_days: number; from: string; to: string; open_now: boolean };
+export type ExchangeRules = { days: number; credit_days: number; from: string | null; to: string | null; open_now: boolean };
 export type ExchangeLine = { item: number; sku: string; name: string; size: string; qty: number; left: number; price: number; image: string | null; scanned: string | null };
 export type ExchangeBill = {
   id: number; bill_no: string; prev_bill_no: string | null; customer_name: string | null; customer_phone: string | null;
@@ -19,7 +21,8 @@ export type CreditNote = {
 export async function exchangeRules(): Promise<ExchangeRules> {
   const [r] = (await sql`
     SELECT exchange_days AS days, credit_days, to_char(exchange_from, 'FMHH12 AM') AS from, to_char(exchange_to, 'FMHH12 AM') AS to,
-           (now() AT TIME ZONE 'Asia/Kolkata')::time >= exchange_from AND (now() AT TIME ZONE 'Asia/Kolkata')::time < exchange_to AS open_now
+           (exchange_from IS NULL OR exchange_to IS NULL OR
+            ((now() AT TIME ZONE 'Asia/Kolkata')::time >= exchange_from AND (now() AT TIME ZONE 'Asia/Kolkata')::time < exchange_to)) AS open_now
     FROM locations WHERE code = ${STORE_LOCATION}`) as ExchangeRules[];
   return r;
 }
