@@ -188,8 +188,8 @@ export default function StockPage() {
         className="w-full rounded-xl border border-slate-300 px-4 py-3 text-base outline-none focus:border-brand"
       />
 
-      <div className="grid grid-cols-3 gap-2">
-        {([["all", "All"], ["shirt", "Shirts"], ["tshirt", "T-shirts"]] as const).map(([v, label]) => (
+      <div className="grid grid-cols-4 gap-2">
+        {([["all", "All"], ["shirt", "Shirts"], ["tshirt", "T-shirts"], ["bottom", "Bottoms"]] as const).map(([v, label]) => (
           <button
             key={v}
             onClick={() => setTypeFil(v)}

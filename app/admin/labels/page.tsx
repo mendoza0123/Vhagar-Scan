@@ -712,9 +712,10 @@ export default function LabelsPage() {
               onChange={(e) => setType(e.target.value as "all" | ProductType)}
               className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"
             >
-              <option value="all">Shirts &amp; T-shirts</option>
+              <option value="all">All types</option>
               <option value="shirt">Shirts only</option>
               <option value="tshirt">T-shirts only</option>
+              <option value="bottom">Bottoms only</option>
             </select>
           </label>
         </div>

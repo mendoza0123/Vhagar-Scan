@@ -5,6 +5,7 @@ import { Search, Printer, ChevronRight } from "lucide-react";
 import { money } from "@/lib/format";
 import { PageHeader } from "@/components/store/StoreShell";
 import { filterStyles, inventoryStyles, inventoryTotals, notInStore, resolveCode } from "@/lib/store-inventory";
+import { parseType } from "@/lib/product-type";
 
 export const dynamic = "force-dynamic";
 
@@ -15,7 +16,7 @@ type Search = { q?: string; type?: string; show?: string };
 export default async function InventoryPage({ searchParams }: { searchParams: Search }) {
   noStore();
   const q = (searchParams.q || "").trim();
-  const type = searchParams.type === "shirt" || searchParams.type === "tshirt" ? searchParams.type : "all";
+  const type = parseType(searchParams.type);
   const out = searchParams.show === "out";
   if (q) {
     const hit = await resolveCode(q);
@@ -102,6 +103,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Se
           {chip(type === "all" && !out, href({ type: "all", show: "" }), "All")}
           {chip(type === "shirt" && !out, href({ type: "shirt", show: "" }), "Shirts")}
           {chip(type === "tshirt" && !out, href({ type: "tshirt", show: "" }), "T-shirts")}
+          {chip(type === "bottom" && !out, href({ type: "bottom", show: "" }), "Bottoms")}
           {chip(out, href({ type: "all", show: out ? "" : "out" }), "Sold out")}
           <form action="/inventory" className="relative w-full sm:ml-auto sm:w-80">
             {type !== "all" && <input type="hidden" name="type" value={type} />}

@@ -334,8 +334,8 @@ export default function FindPage() {
               </button>
             ))}
           </div>
-          <div className="grid grid-cols-3 gap-2">
-            {([["all", "All types"], ["shirt", "Shirts"], ["tshirt", "T-shirts"]] as const).map(([v, label]) => (
+          <div className="grid grid-cols-4 gap-2">
+            {([["all", "All types"], ["shirt", "Shirts"], ["tshirt", "T-shirts"], ["bottom", "Bottoms"]] as const).map(([v, label]) => (
               <button
                 key={v}
                 onClick={() => setTypeFil(v)}

@@ -10,9 +10,9 @@
 // none of them is decoration, so none of them should be dropped to win space —
 // except the month of manufacture, left off on management's call (9 Dec 2026).
 
-import { isTshirt } from "@/lib/product-type";
+
 import { shortColour } from "@/lib/short-colour";
-import { storePrice } from "@/lib/store-price";
+import { productName, storePrice } from "@/lib/store-price";
 
 export type TagRow = {
   variant_sku: string;
@@ -67,7 +67,7 @@ export function RetailTag({
 }) {
   // PRODUCT is the generic name the rules ask for, derived from the category the
   // whole system already splits on — never hand-typed per style.
-  const product = isTshirt(row.category) ? "T-shirt" : "Shirt";
+  const product = productName(row.category); // Shirt / T-shirt / Trousers
   // the store sells at the price chart's price; the MRP (= the online price) stays as it is
   const store = storePrice(row.category, row.pattern);
 
