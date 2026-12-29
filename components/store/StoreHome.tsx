@@ -52,7 +52,7 @@ export default async function StoreHome({ userName }: { userName: string }) {
         subtitle="Today at Vhagar Retail Store"
         actions={
           <>
-          <TrainingVideo />
+          <TrainingVideo id="make-a-bill" />
           <Link href="/counter"
                 className="inline-flex h-11 items-center gap-2 rounded-xl bg-store-nomad px-5 text-sm font-semibold text-white shadow-sm hover:bg-store-nomad-2 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-store-nomad/25">
             <ScanBarcode className="h-4 w-4" aria-hidden /> New bill

@@ -8,6 +8,7 @@ import { money } from "@/lib/format";
 import { normalizePhone } from "@/lib/phone";
 import type { CreditNote, ExchangeBill, ExchangeRules } from "@/lib/exchange";
 import { PageHeader } from "@/components/store/StoreShell";
+import TrainingVideo from "@/components/store/TrainingVideo";
 import { COUNTER_KEY, type ExchangeInBill } from "@/components/store/counter-bill";
 
 // Exchange: find the bill, pick what comes back, then carry on at the Counter —
@@ -89,6 +90,7 @@ export default function ExchangePage() {
       <PageHeader
         title="Exchange"
         subtitle={rules ? `Within ${rules.days} days of the bill${rules.from && rules.to ? ` · ${rules.from} to ${rules.to}` : " · any time of day"} · exchange only: no refund, no credit note` : "Exchange only — no refund, no credit note"}
+        actions={<TrainingVideo id="exchange-a-piece" />}
       />
       <div className="grid gap-4 px-4 pb-6 pt-2 lg:grid-cols-[minmax(0,1fr)_360px] lg:px-6">
         <section className="min-w-0 space-y-3">
