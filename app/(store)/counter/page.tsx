@@ -480,7 +480,7 @@ export default function CounterPage() {
                         {over && <p className="text-xs font-semibold text-amber-800">
                           {l.qty - l.stock} not in this store&apos;s stock — added when billed{l.qty - l.stock > (l.wh ?? 0) ? " (not in the warehouse either)" : ", from the warehouse"}
                         </p>}
-                        {nowhereHere && !open && (
+                        {nowhereHere && l.units.length === 0 && !open && (
                           <button onClick={() => setEditing({ sku: l.sku, stitch: true })}
                                   className="mt-1.5 h-9 rounded-lg border border-indigo-300 bg-white px-3 text-xs font-semibold text-indigo-900 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300">
                             Stitch to order — hand over later
@@ -515,8 +515,9 @@ export default function CounterPage() {
                     {open && (
                       <tr><td colSpan={5} className="bg-store-sunken px-4 py-3">
                         <ExtraEditor key={`${l.sku}-${editing?.stitch ? "s" : "e"}`} line={l} reasons={reasons} stitch={!!editing?.stitch}
+                                     canStitch={!!l.toOrder || (l.units.length === 0 && l.qty - l.stock > (l.wh ?? 0))}
                                      onCancel={() => { setEditing(null); focusScan(); }}
-                                     onSave={(x) => { setCart((prev) => prev.map((c) => (c.sku === l.sku ? { ...c, ...x, units: x.toOrder ? [] : c.units } : c))); setEditing(null); focusScan(); }} />
+                                     onSave={(x) => { setCart((prev) => prev.map((c) => (c.sku === l.sku ? { ...c, ...x } : c))); setEditing(null); focusScan(); }} />
                       </td></tr>
                     )}
                     </Fragment>
@@ -733,12 +734,12 @@ export default function CounterPage() {
 // Edit price on a bill line (v36, LD-686): the store price stays; an extra per piece is added on top
 // and needs a reason — from the list, or typed in through "Other" (it joins the list once the bill
 // goes through). "Stitch to order": the size is made for the customer — billed now, no stock used,
-// handed over later.
+// handed over later — offered only for a size stock can't cover and with no sticker scanned.
 const OTHER = "__other__";
 function ExtraEditor({
-  line, reasons, stitch, onSave, onCancel,
+  line, reasons, stitch, canStitch, onSave, onCancel,
 }: {
-  line: Line; reasons: string[]; stitch: boolean;
+  line: Line; reasons: string[]; stitch: boolean; canStitch: boolean;
   onSave: (x: { extra: number; reason: string | null; toOrder: boolean }) => void; onCancel: () => void;
 }) {
   const listed = (r?: string | null) => (r ? reasons.find((x) => x.toLowerCase() === r.trim().toLowerCase()) : undefined);
@@ -778,10 +779,10 @@ function ExtraEditor({
           </label>
         )}
       </div>
-      <label className="flex items-start gap-2 text-sm">
+      {canStitch && <label className="flex items-start gap-2 text-sm">
         <input type="checkbox" checked={toOrder} onChange={(e) => setToOrder(e.target.checked)} className="mt-0.5 h-5 w-5 accent-indigo-700" />
         <span><b>Stitch to order — hand over later.</b> <span className="text-store-muted">No stock is used; the bill shows it is still to be handed over, and Home lists it until it is.</span></span>
-      </label>
+      </label>}
       {bad && amount.trim() !== "" && <p role="alert" className="text-sm font-medium text-rose-700">{bad}</p>}
       <div className="flex flex-wrap items-center gap-2">
         <button disabled={!!bad} className="h-11 rounded-lg bg-store-nomad px-5 font-semibold text-white disabled:opacity-50 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-store-nomad/30">

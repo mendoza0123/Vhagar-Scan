@@ -42,7 +42,7 @@ export async function storeCheckout(req: NextRequest, body: any) {
     if (extra > 0 && (!reason || reason.length < 2)) return bad("extra_reason", "Pick or type a reason for the extra charge.", 400, { sku });
     const to_order = it?.to_order === true; // stitched to order: no stock, no sticker
     items.push({ sku, qty, price: 0, extra, reason, to_order,
-                 units: to_order ? [] : (Array.isArray(it?.units) ? it.units : []).map((u: any) => String(u).trim().toUpperCase()).filter(Boolean) });
+                 units: (Array.isArray(it?.units) ? it.units : []).map((u: any) => String(u).trim().toUpperCase()).filter(Boolean) });
   }
   // ---- the pieces coming back ----
   const of = Math.trunc(Number(body?.exchange?.of)) || null;
@@ -67,6 +67,13 @@ export async function storeCheckout(req: NextRequest, body: any) {
       const p = info.get(it.sku)?.price ?? (m.needs_price ? null : Number(m.price));
       if (p == null || p <= 0) return bad("needs_price", `${it.sku} has no store price — ask the manager.`, 400, { sku: it.sku });
       it.price = Math.round((p + it.extra) * 100) / 100; // the store price, plus any extra charge
+      // stitching to order is for a size that isn't there: a scanned sticker, or stock that covers the
+      // line, means the piece exists — it is billed from stock (review of LD-686)
+      if (it.to_order) {
+        const s = info.get(it.sku);
+        if (it.units.length) return bad("stitch_real_piece", `${it.sku}: a sticker was scanned, so the piece is here — bill it from stock, not stitched to order.`, 409, { sku: it.sku });
+        if (s && s.here + s.main >= it.qty) return bad("stitch_in_stock", `${it.sku} is in stock (${s.here} in the store, ${s.main} in the warehouse) — bill it from stock, not stitched to order.`, 409, { sku: it.sku });
+      }
     }
   }
 
