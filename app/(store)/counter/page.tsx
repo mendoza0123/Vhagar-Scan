@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import dynamic from "next/dynamic";
 import { Camera, X, Printer } from "lucide-react";
@@ -20,7 +20,11 @@ type Line = {
   sku: string; name: string; size: string; color: string | null;
   price: number; qty: number; stock: number; needs_price: boolean; units: string[];
   wh?: number; // in the warehouse: a piece the store's stock doesn't hold is brought from there when billed (v31)
+  // v36 (LD-686): an extra charge per piece on top of the store price, with its reason; and a piece
+  // stitched to order — billed now, no stock taken, handed over later (listed on Home)
+  extra?: number; reason?: string | null; toOrder?: boolean;
 };
+const unitOf = (l: Line) => l.price + (l.extra ?? 0); // what one piece of the line costs on this bill
 type Found = { variant_sku: string; name: string; size: string; color: string | null; price: number; qty_on_hand: number; needs_price: boolean };
 type Recent = { id: number; bill_no: string; customer_name: string | null; total: number; created_at: string };
 type Pay = "cash" | "card" | "upi" | "other";
@@ -64,6 +68,12 @@ export default function CounterPage() {
   const [hydrated, setHydrated] = useState(false);
   const scanRef = useRef<HTMLInputElement>(null);
   const [camOpen, setCamOpen] = useState(false);
+  const [editing, setEditing] = useState<{ sku: string; stitch?: boolean } | null>(null); // the line whose price is being edited
+  const [reasons, setReasons] = useState<string[]>(["Stitching", "Alteration", "Customise design", "Embroidery / name", "Express delivery"]);
+  useEffect(() => {
+    fetch("/api/charge-reasons", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d?.reasons?.length) setReasons(d.reasons); }).catch(() => { /* keep the usual ones */ });
+  }, []);
   // one-time key for the bill in progress: a retry (double tap, lost signal,
   // even after a refresh) sends the same key, so the server never bills twice.
   // Cleared only when the bill goes through or is emptied.
@@ -125,6 +135,10 @@ export default function CounterPage() {
         say("warn", "Already scanned — that sticker is in the bill.");
         return true;
       }
+      if (cartRef.current.some((l) => l.sku === v.variant_sku && l.toOrder) && v.unit_code) {
+        say("warn", `${v.name} · ${v.size} is on the bill as stitched to order — that piece has a sticker, so take the line off "stitch to order" first (Edit price).`);
+        return true;
+      }
       const wh = Number(v.warehouse_qty) || 0;
       const inBill = (cartRef.current.find((l) => l.sku === v.variant_sku)?.qty ?? 0) + 1;
       setCart((prev) => {
@@ -141,7 +155,7 @@ export default function CounterPage() {
       });
       const missing = inBill > v.qty_on_hand;
       say((v.old_sticker && !same) || missing ? "warn" : "ok",
-        `${same ? "Same piece again:" : "Added"} ${v.name} · ${v.size}${missing ? ` — not in this store's stock. It is added to it when you charge${inBill - v.qty_on_hand > wh ? " (not in the warehouse either)" : ""}.` : ""}${v.old_sticker && !same ? " — old sticker" : ""}`);
+        `${same ? "Same piece again:" : "Added"} ${v.name} · ${v.size}${missing ? ` — not in this store's stock. It is added to it when you charge${inBill - v.qty_on_hand > wh ? " (not in the warehouse either — or tap Stitch to order on its line)" : ""}.` : ""}${v.old_sticker && !same ? " — old sticker" : ""}`);
       return true;
     } catch {
       say("err", "No signal — tag not added. Scan again.");
@@ -182,7 +196,7 @@ export default function CounterPage() {
 
   // ---- totals ----
   const pieces = cart.reduce((n, l) => n + l.qty, 0);
-  const goods = cart.reduce((s, l) => s + l.price * l.qty, 0);
+  const goods = cart.reduce((s, l) => s + unitOf(l) * l.qty, 0);
   const returned = exchange ? exchange.lines.reduce((s, l) => s + l.price * l.qty, 0) : 0;
   const net = goods - returned;                                        // what the pieces come to
   const creditUsed = credit ? Math.min(credit.balance, Math.max(net, 0)) : 0;
@@ -191,7 +205,9 @@ export default function CounterPage() {
   // `short` = how much more the new pieces must come to before the exchange can be finished.
   const short = Math.max(-net, 0);
   // not in this store's stock: billed all the same, brought in when charged (v31)
-  const nowhere = cart.filter((l) => l.qty - l.stock > (l.wh ?? 0)).reduce((n, l) => n + l.qty - l.stock - (l.wh ?? 0), 0);
+  // (a piece stitched to order takes no stock, so it is never "not in stock")
+  const nowhere = cart.filter((l) => !l.toOrder && l.qty - l.stock > (l.wh ?? 0)).reduce((n, l) => n + l.qty - l.stock - (l.wh ?? 0), 0);
+  const toStitch = cart.filter((l) => l.toOrder).reduce((n, l) => n + l.qty, 0);
   const unpriced = cart.filter((l) => l.needs_price || l.price <= 0);
   const phoneOk = normalizePhone(phone) !== null;
   const nameOk = name.trim().length >= 2;
@@ -269,7 +285,8 @@ export default function CounterPage() {
         body: JSON.stringify({
           checkoutId: key,
           offerSet: OFFER_SET,
-          items: cart.map((l) => ({ sku: l.sku, qty: l.qty, price: l.price, src: "rack", units: l.units })),
+          items: cart.map((l) => ({ sku: l.sku, qty: l.qty, price: l.price, src: "rack", units: l.toOrder ? [] : l.units,
+                                    extra: l.extra ?? 0, reason: (l.extra ?? 0) > 0 ? l.reason ?? null : null, to_order: !!l.toOrder })),
           exchange: exchange ? { of: exchange.of, returns: exchange.lines.map((l) => ({ item: l.item, qty: l.qty, codes: l.codes })) } : null,
           creditNote: credit?.note_no ?? null,
           ...approval,
@@ -287,6 +304,7 @@ export default function CounterPage() {
         setDone({ id: d.id, bill_no: d.bill_no ?? `Bill #${d.id}`, total: d.total ?? total, credit_note: d.credit_note });
         setGate(null); setMgr({ email: "", password: "" }); setExchange(null); setCredit(null); setCreditText(""); setOffers([]);
         setCart([]); setName(""); setPhone(""); setEmail(""); setPay("upi"); setCkey(null);
+        if (toStitch > 0) say("ok", `${toStitch} piece${toStitch > 1 ? "s" : ""} to stitch — on Home under "To hand over" until ${toStitch > 1 ? "they are" : "it is"} handed over.`);
         if (d.added?.pcs > 0) say("warn", `${d.added.pcs} piece${d.added.pcs > 1 ? "s" : ""} that ${d.added.pcs > 1 ? "were" : "was"} not in the store's stock ${d.added.pcs > 1 ? "were" : "was"} added to it${d.added.transfer_no ? ` (from the warehouse: ${d.added.transfer_no})` : ""} and sold.`);
         if (d.replay) say("ok", "That bill had already gone through — it was not charged twice.");
         loadRecent();
@@ -318,7 +336,7 @@ export default function CounterPage() {
       if (e.key === "F2") { e.preventDefault(); scanRef.current?.focus(); return; }
       if (e.key === "F9") { e.preventDefault(); if (!gate && !done) charge(); return; }
       if (gate) { if (e.key === "Escape") { setGate(null); setGateErr(null); } return; }
-      if (e.key === "Escape") { setFound([]); if (done) { setDone(null); focusScan(); } return; }
+      if (e.key === "Escape") { setFound([]); setEditing(null); if (done) { setDone(null); focusScan(); } return; }
       if (done && e.key === "Enter") { e.preventDefault(); setDone(null); focusScan(); return; }
       // a scanner (or typing) with nothing focused goes into the scan box
       if (!isField(e.target) && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && !done) {
@@ -397,7 +415,7 @@ export default function CounterPage() {
             {note && <p className={`rounded-lg border px-3 py-2.5 text-sm font-medium ${noteCls}`}>{note.text}</p>}
           </div>
 
-          <fieldset disabled={unsure} className="min-w-0 overflow-hidden rounded-xl border border-store-line bg-store-panel">
+          <fieldset disabled={unsure} className="min-w-0 overflow-x-auto rounded-xl border border-store-line bg-store-panel">
             <table className="w-full text-sm">
               <thead className="bg-store-sunken text-left text-xs uppercase tracking-wide text-store-muted">
                 <tr>
@@ -450,18 +468,35 @@ export default function CounterPage() {
                     ) : "Scan a tag to start a bill."}
                   </td></tr>
                 ) : cart.map((l) => {
-                  const over = l.qty > l.stock;
+                  const over = !l.toOrder && l.qty > l.stock;
+                  const nowhereHere = over && l.qty - l.stock > (l.wh ?? 0);
+                  const open = editing?.sku === l.sku;
                   return (
-                    <tr key={l.sku} className={over ? "bg-amber-50/70" : ""}>
+                    <Fragment key={l.sku}>
+                    <tr className={l.toOrder ? "bg-indigo-50/60" : over ? "bg-amber-50/70" : ""}>
                       <td className="px-4 py-3">
                         <p className="font-semibold">{l.name} <span className="font-normal text-store-muted">· {l.size}</span></p>
                         <p className="font-mono text-xs text-store-muted">{l.sku}</p>
                         {over && <p className="text-xs font-semibold text-amber-800">
                           {l.qty - l.stock} not in this store&apos;s stock — added when billed{l.qty - l.stock > (l.wh ?? 0) ? " (not in the warehouse either)" : ", from the warehouse"}
                         </p>}
+                        {nowhereHere && !open && (
+                          <button onClick={() => setEditing({ sku: l.sku, stitch: true })}
+                                  className="mt-1.5 h-9 rounded-lg border border-indigo-300 bg-white px-3 text-xs font-semibold text-indigo-900 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300">
+                            Stitch to order — hand over later
+                          </button>
+                        )}
+                        {l.toOrder && <p className="text-xs font-semibold text-indigo-900">To be stitched — hand over later · no stock used</p>}
                         {(l.needs_price || l.price <= 0) && <p className="text-xs font-semibold text-rose-700">No store price — ask the manager</p>}
                       </td>
-                      <td className="px-2 py-3 text-right tabular-nums">{money(l.price)}</td>
+                      <td className="px-2 py-3 text-right tabular-nums">
+                        <span className="block">{money(unitOf(l))}</span>
+                        {(l.extra ?? 0) > 0 && <span className="block text-xs text-store-muted">{money(l.price)} + {money(l.extra ?? 0)} {l.reason}</span>}
+                        <button onClick={() => setEditing(open ? null : { sku: l.sku })} aria-expanded={open}
+                                className="mt-0.5 text-xs font-semibold text-store-nomad underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-store-nomad/40">
+                          {open ? "Close" : "Edit price"}
+                        </button>
+                      </td>
                       <td className="px-2 py-3">
                         <div className="flex items-center justify-center gap-1">
                           <button onClick={() => setQty(l.sku, l.qty - 1)} aria-label={`One less ${l.name} ${l.size}`}
@@ -471,19 +506,27 @@ export default function CounterPage() {
                                   className="h-10 w-10 rounded-lg border border-store-line text-lg font-bold hover:bg-store-sunken focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-store-nomad/40">+</button>
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-right font-semibold tabular-nums">{money(l.price * l.qty)}</td>
+                      <td className="px-4 py-3 text-right font-semibold tabular-nums">{money(unitOf(l) * l.qty)}</td>
                       <td className="px-2 py-3 text-center">
                         <button onClick={() => setQty(l.sku, 0)} aria-label={`Remove ${l.name} ${l.size}`}
                                 className="h-10 w-10 rounded-lg text-store-muted hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300">✕</button>
                       </td>
                     </tr>
+                    {open && (
+                      <tr><td colSpan={5} className="bg-store-sunken px-4 py-3">
+                        <ExtraEditor key={`${l.sku}-${editing?.stitch ? "s" : "e"}`} line={l} reasons={reasons} stitch={!!editing?.stitch}
+                                     onCancel={() => { setEditing(null); focusScan(); }}
+                                     onSave={(x) => { setCart((prev) => prev.map((c) => (c.sku === l.sku ? { ...c, ...x, units: x.toOrder ? [] : c.units } : c))); setEditing(null); focusScan(); }} />
+                      </td></tr>
+                    )}
+                    </Fragment>
                   );
                 })}
               </tbody>
             </table>
           </fieldset>
           <p className="hidden text-xs text-store-muted lg:block">
-            Flat store prices — no offers or discounts. <kbd className="rounded border border-store-line bg-store-panel px-1">F2</kbd> scan box ·{" "}
+            Flat store prices — no offers or discounts; an extra charge (stitching, alteration…) goes on through Edit price. <kbd className="rounded border border-store-line bg-store-panel px-1">F2</kbd> scan box ·{" "}
             <kbd className="rounded border border-store-line bg-store-panel px-1">F9</kbd> charge · <kbd className="rounded border border-store-line bg-store-panel px-1">Esc</kbd> close
           </p>
         </section>
@@ -684,5 +727,73 @@ export default function CounterPage() {
         </div>
       )}
     </div>
+  );
+}
+
+// Edit price on a bill line (v36, LD-686): the store price stays; an extra per piece is added on top
+// and needs a reason — from the list, or typed in through "Other" (it joins the list once the bill
+// goes through). "Stitch to order": the size is made for the customer — billed now, no stock used,
+// handed over later.
+const OTHER = "__other__";
+function ExtraEditor({
+  line, reasons, stitch, onSave, onCancel,
+}: {
+  line: Line; reasons: string[]; stitch: boolean;
+  onSave: (x: { extra: number; reason: string | null; toOrder: boolean }) => void; onCancel: () => void;
+}) {
+  const listed = (r?: string | null) => (r ? reasons.find((x) => x.toLowerCase() === r.trim().toLowerCase()) : undefined);
+  const [amount, setAmount] = useState(line.extra ? String(line.extra) : "");
+  const [pick, setPick] = useState<string>(line.reason ? listed(line.reason) ?? OTHER : stitch ? listed("Stitching") ?? "" : "");
+  const [typed, setTyped] = useState(line.reason && !listed(line.reason) ? line.reason : "");
+  const [toOrder, setToOrder] = useState(stitch || !!line.toOrder);
+  const extra = amount.trim() === "" ? 0 : Math.round(Number(amount) * 100) / 100;
+  const reason = (pick === OTHER ? typed : pick).trim().replace(/\s+/g, " ");
+  const bad = !Number.isFinite(extra) || extra < 0 || extra > 50000 ? "Enter ₹0 to ₹50,000."
+    : extra > 0 && reason.length < 2 ? "Pick or type the reason for the extra charge." : null;
+  const field = "h-11 rounded-lg border border-store-line bg-store-panel px-3 text-base outline-none focus-visible:border-store-nomad focus-visible:ring-2 focus-visible:ring-store-nomad/30";
+  return (
+    <form className="sticky left-4 max-w-[calc(100vw-4rem)] space-y-3 lg:static lg:max-w-none" onSubmit={(e) => { e.preventDefault(); if (bad) return; onSave({ extra, reason: extra > 0 ? listed(reason) ?? reason : null, toOrder }); }}>
+      <p className="text-sm font-semibold">{line.name} · {line.size} <span className="font-normal text-store-muted">— store price {money(line.price)}</span></p>
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="block text-sm">
+          <span className="mb-1 block font-medium">Extra charge per piece (₹)</span>
+          <input autoFocus inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^\d.]/g, ""))}
+                 placeholder="e.g. 200" className={`${field} w-40 tabular-nums`} />
+        </label>
+        {extra > 0 && (
+          <label className="block min-w-[12rem] flex-1 text-sm">
+            <span className="mb-1 block font-medium">Reason <span className="text-rose-600">*</span></span>
+            <select value={pick} onChange={(e) => setPick(e.target.value)} className={`${field} w-full`}>
+              <option value="">Choose a reason…</option>
+              {reasons.map((r) => <option key={r} value={r}>{r}</option>)}
+              <option value={OTHER}>Other — type a reason…</option>
+            </select>
+          </label>
+        )}
+        {extra > 0 && pick === OTHER && (
+          <label className="block min-w-[12rem] flex-1 text-sm">
+            <span className="mb-1 block font-medium">Type the reason</span>
+            <input autoFocus value={typed} maxLength={40} onChange={(e) => setTyped(e.target.value)} placeholder="e.g. Sleeve shortening" className={`${field} w-full`} />
+            <span className="mt-1 block text-xs text-store-muted">It is added to the list once this bill goes through.</span>
+          </label>
+        )}
+      </div>
+      <label className="flex items-start gap-2 text-sm">
+        <input type="checkbox" checked={toOrder} onChange={(e) => setToOrder(e.target.checked)} className="mt-0.5 h-5 w-5 accent-indigo-700" />
+        <span><b>Stitch to order — hand over later.</b> <span className="text-store-muted">No stock is used; the bill shows it is still to be handed over, and Home lists it until it is.</span></span>
+      </label>
+      {bad && amount.trim() !== "" && <p role="alert" className="text-sm font-medium text-rose-700">{bad}</p>}
+      <div className="flex flex-wrap items-center gap-2">
+        <button disabled={!!bad} className="h-11 rounded-lg bg-store-nomad px-5 font-semibold text-white disabled:opacity-50 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-store-nomad/30">
+          {extra > 0 ? `Save — ${money(line.price + extra)} a piece` : toOrder ? "Save" : "Save — no extra"}
+        </button>
+        <button type="button" onClick={onCancel} className="h-11 rounded-lg px-4 text-sm font-medium text-store-muted hover:bg-store-panel">Cancel</button>
+        {(line.extra ?? 0) > 0 && (
+          <button type="button" onClick={() => onSave({ extra: 0, reason: null, toOrder })} className="ml-auto h-11 rounded-lg px-4 text-sm font-medium text-rose-700 hover:bg-rose-50">
+            Remove the extra
+          </button>
+        )}
+      </div>
+    </form>
   );
 }

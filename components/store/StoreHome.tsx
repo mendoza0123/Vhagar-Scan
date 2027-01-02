@@ -5,6 +5,7 @@ import { money } from "@/lib/format";
 import { STORE_LOCATION } from "@/lib/store-mode";
 import { PageHeader } from "@/components/store/StoreShell";
 import TrainingVideo from "@/components/store/TrainingVideo";
+import ToHandOver from "@/components/store/ToHandOver";
 
 // Store Home: today at the store at a glance, straight from the database.
 
@@ -74,6 +75,9 @@ export default async function StoreHome({ userName }: { userName: string }) {
             </div>
           ))}
         </div>
+
+        {/* pieces stitched to order, still to hand over (only when there are any) */}
+        <ToHandOver />
 
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
           <section className="overflow-hidden rounded-2xl border border-store-line bg-store-panel">

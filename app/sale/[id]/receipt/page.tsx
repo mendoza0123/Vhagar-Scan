@@ -4,6 +4,7 @@ import { sql } from "@/lib/db";
 import { money, signed, billNo as deriveBillNo, billDateTime } from "@/lib/format";
 import { STORE_LOCATION } from "@/lib/store-mode";
 import ReceiptActions from "./ReceiptActions";
+import { lineNote } from "../bill";
 
 export const dynamic = "force-dynamic";
 
@@ -11,7 +12,8 @@ export const dynamic = "force-dynamic";
 // Black only, no photos, big total. Store POS only; this store's bills only.
 // ?print=1 opens the print dialog straight away (the Counter's "Print receipt").
 
-type Item = { name: string; size: string; hsn: string | null; qty: number; unit_price: number; line_total: number };
+type Item = { name: string; size: string; hsn: string | null; qty: number; unit_price: number; line_total: number;
+               extra: number; extra_reason: string | null; to_order: boolean; handed_over: string | null };
 
 const payLabel = (pm: string | null, creditUsed: number) =>
   pm === "none" ? (creditUsed > 0 ? "Credit note" : "Exchange") : (pm || "cash").split(/[^a-z]+/i).filter(Boolean)
@@ -40,7 +42,8 @@ export default async function ReceiptPage({ params, searchParams }: {
   const sale = rows[0];
   if (!sale) notFound();
   const items = (await sql`
-    SELECT name, size, hsn, qty, unit_price::float8 AS unit_price, line_total::float8 AS line_total
+    SELECT name, size, hsn, qty, unit_price::float8 AS unit_price, line_total::float8 AS line_total,
+           extra::float8 AS extra, extra_reason, to_order, to_char(handed_over_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon YYYY') AS handed_over
     FROM sale_items WHERE sale_id = ${id} ORDER BY id`) as Item[];
 
   const no = sale.bill_no ?? deriveBillNo(sale.id);
@@ -88,6 +91,7 @@ export default async function ReceiptPage({ params, searchParams }: {
               <span className="flex-1">
                 Size {l.size}{l.hsn ? ` · HSN ${l.hsn}` : ""}<br />
                 {l.qty < 0 ? `− ${-l.qty}` : l.qty} × {money(l.unit_price)}
+                {lineNote(l).map((t) => <span key={t} className="block">{t}</span>)}
               </span>
               <span className="w-[16mm] self-end text-right tabular-nums">{signed(l.line_total)}</span>
             </div>

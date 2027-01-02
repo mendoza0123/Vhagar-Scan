@@ -67,7 +67,18 @@ export type SaleItem = {
   line_total: number;
   image_url: string | null;
   hsn: string | null;
+  // v36 (LD-686): an extra charge inside unit_price, and a piece stitched to order (handed over later)
+  extra: number;
+  extra_reason: string | null;
+  to_order: boolean;
+  handed_over: string | null;
 };
+
+// the line's extra charge and, for a piece stitched to order, whether it has been handed over
+export const lineNote = (l: Pick<SaleItem, "extra" | "extra_reason" | "to_order" | "handed_over">): string[] => [
+  ...(l.extra > 0 ? [`incl. ${money(l.extra)} ${l.extra_reason ?? "extra"}`] : []),
+  ...(l.to_order ? [l.handed_over ? `Stitched to order · handed over ${l.handed_over}` : "To be stitched — hand over later"] : []),
+];
 
 export async function getSale(id: number) {
   noStore();
@@ -93,7 +104,9 @@ export async function getSale(id: number) {
   // shows on an old bill too. The bill TEXT stays the snapshot taken at sale time.
   const items = (await sql`
     SELECT si.variant_sku, si.name, si.size, si.unit_price::float8 AS unit_price,
-           si.qty, si.line_total::float8 AS line_total, p.image_url, si.hsn
+           si.qty, si.line_total::float8 AS line_total, p.image_url, si.hsn,
+           si.extra::float8 AS extra, si.extra_reason, si.to_order,
+           to_char(si.handed_over_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon YYYY') AS handed_over
     FROM sale_items si
     LEFT JOIN variants v ON v.variant_sku = si.variant_sku
     LEFT JOIN products p ON p.style_code = v.style_code
@@ -289,6 +302,7 @@ export function BillDoc({ sale }: { sale: Sale }) {
                   {l.qty < 0 && <span className="font-semibold">Returned: </span>}
                   <span className="font-medium">{l.name}</span>
                   <span className="text-slate-500"> · {l.size} · {l.variant_sku}</span>
+                  {lineNote(l).map((t) => <span key={t} className="block text-sm text-slate-600">{t}</span>)}
                 </td>
                 {hsnCell(l.hsn)}
                 <td className="border border-black px-3 py-2.5 text-right tabular-nums">{money(l.unit_price)}</td>

@@ -8,7 +8,7 @@ import { STORE_LOCATION } from "@/lib/store-mode";
 // 26 Dec 2026, LD-586); store_checkout's hours check lets everything through on NULL.
 
 export type ExchangeRules = { days: number; credit_days: number; from: string | null; to: string | null; open_now: boolean };
-export type ExchangeLine = { item: number; sku: string; name: string; size: string; qty: number; left: number; price: number; image: string | null; scanned: string | null };
+export type ExchangeLine = { item: number; sku: string; name: string; size: string; qty: number; left: number; price: number; image: string | null; scanned: string | null; to_order: boolean };
 export type ExchangeBill = {
   id: number; bill_no: string; prev_bill_no: string | null; customer_name: string | null; customer_phone: string | null;
   customer_email: string | null; date: string; days_ago: number; too_old: boolean; lines: ExchangeLine[];
@@ -48,10 +48,11 @@ export async function findExchangeBills(q: string): Promise<ExchangeBill[]> {
       AND EXISTS (SELECT 1 FROM sale_items i WHERE i.sale_id = s.id AND i.qty > 0)
     ORDER BY s.id DESC LIMIT 10`) as Omit<ExchangeBill, "lines">[];
   if (!bills.length) return [];
-  // price = what was really paid for one piece (a bill discount is shared out, as store_checkout does)
+  // price = what was really paid for one piece (a bill discount is shared out, as store_checkout does),
+  // without any extra charge — a service, not given back (v36). A piece stitched to order can't come back.
   const lines = (await sql`
     SELECT i.sale_id::int, i.id::int AS item, i.variant_sku AS sku, i.name, i.size, i.qty::int, returnable_qty(i.id)::int AS left,
-           round(i.unit_price * (1 - COALESCE(s.discount / NULLIF((SELECT SUM(x.line_total) FROM sale_items x WHERE x.sale_id = s.id AND x.qty > 0), 0), 0)), 2)::float8 AS price,
+           i.to_order, round((i.unit_price - i.extra) * (1 - COALESCE(s.discount / NULLIF((SELECT SUM(x.line_total) FROM sale_items x WHERE x.sale_id = s.id AND x.qty > 0), 0), 0)), 2)::float8 AS price,
            p.image_url AS image,
            (SELECT u.unit_code FROM ims_units u WHERE u.unit_code = ${code} AND u.sale_id = s.id AND u.variant_sku = i.variant_sku AND u.status = 'sold') AS scanned
     FROM sale_items i JOIN sales s ON s.id = i.sale_id

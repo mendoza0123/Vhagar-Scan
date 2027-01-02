@@ -159,7 +159,7 @@ export default function ExchangePage() {
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="flex gap-1 text-sm font-semibold"><span className="truncate">{l.name}</span><span className="shrink-0 text-store-muted">· {l.size}</span></span>
-                          <span className="block text-xs text-store-muted">{money(l.price)} paid{l.qty > 1 ? " each" : ""} · bought {l.qty}{l.left < l.qty ? ` · ${l.qty - l.left} already exchanged` : ""}</span>
+                          <span className="block text-xs text-store-muted">{l.to_order ? "Stitched to order — can't be exchanged" : <>{money(l.price)} paid{l.qty > 1 ? " each" : ""} · bought {l.qty}{l.left < l.qty ? ` · ${l.qty - l.left} already exchanged` : ""}</>}</span>
                           {l.scanned && <span className="block font-mono text-xs text-store-ok">Tag {l.scanned}</span>}
                         </span>
                         <span className="flex items-center gap-1">

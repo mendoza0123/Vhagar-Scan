@@ -13,7 +13,9 @@ import { money } from "@/lib/format";
 // bill number, all or nothing. The counter's checkoutId makes a retry safe — the
 // same id gives the same bill back.
 // The store sells flat: prices come from the store price list here, whatever the
-// screen sends — no discount, offers or gifts.
+// screen sends — no discount, offers or gifts. The one thing the counter may add is an extra
+// charge on a line (stitching, alteration…) with its reason, on top of the store price (v36, LD-686);
+// and a line may be a piece stitched to order — billed now, no stock taken, handed over later.
 const bad = (error: string, message: string, status = 400, extra: object = {}) =>
   NextResponse.json({ error, message, ...extra }, { status });
 
@@ -27,13 +29,20 @@ export async function storeCheckout(req: NextRequest, body: any) {
   if (!phone) return bad("invalid_phone", "Enter a valid 10-digit mobile number.");
 
   // ---- the new pieces ----
-  const items: { sku: string; qty: number; price: number; units: string[] }[] = [];
+  const items: { sku: string; qty: number; price: number; units: string[]; extra: number; reason: string | null; to_order: boolean }[] = [];
   for (const it of Array.isArray(body?.items) ? body.items : []) {
     const sku = it?.sku?.toString().trim().toUpperCase();
     const qty = Math.trunc(Number(it?.qty));
     if (!sku) return bad("item_missing_sku", "An item has no code — remove it and scan again.");
     if (!Number.isFinite(qty) || qty < 1) return bad("bad_qty", "Check the quantities.", 400, { sku });
-    items.push({ sku, qty, price: 0, units: (Array.isArray(it?.units) ? it.units : []).map((u: any) => String(u).trim().toUpperCase()).filter(Boolean) });
+    // an extra charge per piece, with its reason (v36)
+    const extra = it?.extra == null || it?.extra === "" ? 0 : Math.round(Number(it.extra) * 100) / 100;
+    if (!Number.isFinite(extra) || extra < 0 || extra > 50000) return bad("bad_extra", "Check the extra charge — ₹0 to ₹50,000.", 400, { sku });
+    const reason = extra > 0 ? String(it?.reason ?? "").trim().replace(/\s+/g, " ").slice(0, 40) : null;
+    if (extra > 0 && (!reason || reason.length < 2)) return bad("extra_reason", "Pick or type a reason for the extra charge.", 400, { sku });
+    const to_order = it?.to_order === true; // stitched to order: no stock, no sticker
+    items.push({ sku, qty, price: 0, extra, reason, to_order,
+                 units: to_order ? [] : (Array.isArray(it?.units) ? it.units : []).map((u: any) => String(u).trim().toUpperCase()).filter(Boolean) });
   }
   // ---- the pieces coming back ----
   const of = Math.trunc(Number(body?.exchange?.of)) || null;
@@ -57,16 +66,17 @@ export async function storeCheckout(req: NextRequest, body: any) {
       if (!m) return bad("unknown_sku", `${it.sku} is not in the system.`, 400, { sku: it.sku });
       const p = info.get(it.sku)?.price ?? (m.needs_price ? null : Number(m.price));
       if (p == null || p <= 0) return bad("needs_price", `${it.sku} has no store price — ask the manager.`, 400, { sku: it.sku });
-      it.price = p;
+      it.price = Math.round((p + it.extra) * 100) / 100; // the store price, plus any extra charge
     }
   }
 
   // ---- an exchange never leaves a balance: no credit notes, no refunds ----
   // The pieces coming back are valued as the database values them (what was paid, less a bill
-  // discount); the new pieces must come to the same or more. The customer pays any extra.
+  // discount, and never an extra charge — that was a service); the new pieces must come to the
+  // same or more. The customer pays any extra.
   if (returns.length && of) {
     const rows = (await sql`
-      SELECT si.id, si.unit_price::float8 AS unit_price, COALESCE(s.discount, 0)::float8 AS discount,
+      SELECT si.id, (si.unit_price - si.extra)::float8 AS unit_price, COALESCE(s.discount, 0)::float8 AS discount,
              (SELECT COALESCE(SUM(line_total), 0) FROM sale_items WHERE sale_id = s.id AND qty > 0)::float8 AS gross
         FROM sale_items si JOIN sales s ON s.id = si.sale_id
        WHERE s.id = ${of} AND si.id = ANY(${returns.map((r) => r.item)}::bigint[]) AND si.qty > 0`) as any[];
@@ -122,6 +132,7 @@ export async function storeCheckout(req: NextRequest, body: any) {
     const say = (p: string) => msg.slice(msg.indexOf(p) + p.length).trim();
     if (msg.includes("exchange_window:")) return bad("exchange_window", say("exchange_window:"), 403);
     if (msg.includes("exchange:")) return bad("exchange", cap(say("exchange:")), 409);
+    if (msg.includes("extra:")) return bad("extra", cap(say("extra:")), 409);
     if (msg.includes("credit:")) return bad("credit", cap(say("credit:")), 409);
     if (err?.code === "23514" || /Not enough|qty_on_hand/i.test(msg)) {
       const stock = skus.length ? Array.from((await storeInfo(skus)).entries()).map(([variant_sku, i]) => ({ variant_sku, qty_on_hand: i.here })) : [];
